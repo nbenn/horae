@@ -437,9 +437,18 @@ def zoom_meetings(min_minutes=5):
     return out
 
 
-def round_zoom(s, e):
-    """Zoom times to the nearest half hour, keeping at least one slot."""
-    s, e = round_slot(s), round_slot(e)
+def snap(s, e):
+    """Meeting times to the nearest half hour, keeping at least one slot.
+    Exactly in between (:15, :45), the start moves earlier and the end later,
+    so a meeting is never cut short by rounding."""
+    def to_grid(t, up_on_tie):
+        base = t.replace(minute=0, second=0, microsecond=0)
+        mins = (t - base) / timedelta(minutes=1)
+        k, r = divmod(mins, 30)
+        up = r > 15 or (r == 15 and up_on_tie)
+        return base + SLOT * (k + up)
+
+    s, e = to_grid(s, False), to_grid(e, True)
     return s, max(e, s + SLOT)
 
 
@@ -447,11 +456,11 @@ def apply_zoom(day, blocks, zoom, flags):
     """Zoom knows when calls actually happened. A call overlapping a calendar
     meeting by at least half of the shorter of the two replaces that
     meeting's times; a call without one becomes a meeting of its own, project
-    left open. Times are rounded to the nearest half hour."""
+    left open. Times are snapped to the half-hour grid."""
     for z in zoom:
         if z["start"].date() != day:
             continue
-        s, e = round_zoom(z["start"], z["end"])
+        s, e = snap(z["start"], z["end"])
         best, best_ov = None, timedelta(0)
         for b in blocks:
             ov = min(b["end"], z["end"]) - max(b["start"], z["start"])
@@ -506,6 +515,10 @@ def suggest_day(day, events, cal, notes, projects, mhist, tasks, off, zoom=()):
                      why="unknown meeting")
         blocks.append(b)
     apply_zoom(day, blocks, zoom, flags)
+    # all meetings on the half-hour grid (Zoom times already are)
+    for b in blocks:
+        b["start"], b["end"] = snap(b["start"], b["end"])
+    blocks = resolve_overlaps(blocks, flags)
     meetings = [(b["start"], b["end"]) for b in blocks]
     # work
     bins = activity_bins(events, day)

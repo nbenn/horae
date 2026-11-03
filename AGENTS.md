@@ -62,7 +62,7 @@ ClickUp (the basis for client billing).
   user exports Reports -> Usage as CSV per month into `data/raw/zoom/` (only
   meetings the user hosted; times in Europe/Zurich). `suggest.zoom_meetings()`
   reads them, skipping solo calls and calls under 5 min. A call overlapping a
-  calendar meeting by at least half replaces its times (rounded to the nearest 30 min); a
+  calendar meeting by at least half replaces its times; a
   call without one becomes a meeting with no project. Existing drafts only
   pick this up when regenerated.
 - External info: `data/notes.md` holds free-text, dated notes (vacation,
@@ -77,7 +77,7 @@ ClickUp (the basis for client billing).
 (refresh it with the collectors first, including `collectors/clickup.py` for
 booking history) and writes `data/suggestions/<monday>.json`. It is a
 deterministic first pass: working time from activity spans (Claude + GitHub,
-gaps <= 30m), calendar meetings carved out and mapped via past bookings of the
+gaps <= 30m), calendar (and Zoom) meetings snapped to the half-hour grid, carved out and mapped via past bookings of the
 same title, short blocks folded into neighbours, long ones split at 2.5h. Task
 choice within a project is heuristic and meant to be refined by an AI step.
 
