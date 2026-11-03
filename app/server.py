@@ -1,0 +1,297 @@
+"""Local web app for reviewing weekly time sheets and submitting them to ClickUp.
+
+Drafts live in data/drafts/<monday>.json. A week's draft is created from
+suggest.py the first time it is opened and then only changed by the UI.
+
+Usage: python3 app/server.py [PORT]   (default 8790, binds to 127.0.0.1)
+"""
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import urllib.error
+import urllib.request
+import uuid
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.chdir(ROOT)
+sys.path.insert(0, ROOT)
+
+import suggest  # noqa: E402
+
+TEAM, USER = "1234567", "12345678"
+API = "https://api.clickup.com/api/v2"
+STATIC = os.path.join(ROOT, "app", "static")
+LOCK = threading.Lock()
+TASK_CACHE = {}
+
+
+# --- ClickUp --------------------------------------------------------------
+
+def token():
+    return subprocess.check_output(
+        ["security", "find-generic-password", "-s", "clickup-api-token", "-w"],
+        text=True).strip()
+
+
+def clickup(method, path, body=None):
+    req = urllib.request.Request(
+        API + path, method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"Authorization": token(), "Content-Type": "application/json"})
+    try:
+        return json.load(urllib.request.urlopen(req, timeout=30))
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"ClickUp {method} {path}: {e.code} {e.read().decode()}")
+
+
+def ms(iso):
+    return int(datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp() * 1000)
+
+
+def week_bounds(monday):
+    lo = datetime.combine(monday, datetime.min.time(), suggest.TZ)
+    return lo, lo + timedelta(days=7)
+
+
+def existing_entries(monday):
+    lo, hi = week_bounds(monday)
+    data = clickup("GET", f"/team/{TEAM}/time_entries?start_date="
+                   f"{int(lo.timestamp() * 1000)}&end_date={int(hi.timestamp() * 1000)}"
+                   f"&assignee={USER}&include_location_names=true")["data"]
+    out = []
+    for e in data:
+        s = datetime.fromtimestamp(int(e["start"]) / 1000, timezone.utc)
+        out.append(dict(
+            id=e["id"], start=s.isoformat(),
+            end=(s + timedelta(milliseconds=int(e["duration"]))).isoformat(),
+            task=(e.get("task") or {}).get("name"),
+            list=(e.get("task_location") or {}).get("list_name")))
+    return out
+
+
+# --- projects and tasks ---------------------------------------------------
+
+def history():
+    with open("data/raw/clickup/entries.json") as f:
+        return json.load(f)
+
+
+def projects():
+    """Config projects first, then other lists booked in the last year."""
+    cfg = suggest.Projects("config/projects.toml").p
+    out = [dict(list_id=p["clickup_list"], name=p["name"], key=k)
+           for k, p in cfg.items()]
+    known = {p["list_id"] for p in out}
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=365)).timestamp() * 1000
+    hours = Counter()
+    names = {}
+    for e in history():
+        loc = e.get("task_location") or {}
+        lst = loc.get("list_id")
+        if lst and lst not in known and int(e["start"]) >= cutoff:
+            hours[lst] += int(e["duration"])
+            names[lst] = loc.get("list_name")
+    out += [dict(list_id=k, name=names[k], key=None) for k, _ in hours.most_common()]
+    return out
+
+
+def tasks(list_id):
+    """Tasks of a list: recently booked ones first, then open tasks from the
+    API. Cached per server run."""
+    if list_id in TASK_CACHE:
+        return TASK_CACHE[list_id]
+    last = {}
+    for e in history():
+        t = e.get("task") or {}
+        if (e.get("task_location") or {}).get("list_id") == list_id and t.get("id"):
+            if int(e["start"]) > last.get(t["id"], (0, ""))[0]:
+                last[t["id"]] = (int(e["start"]), t["name"])
+    out = [dict(id=k, name=v[1], recent=True)
+           for k, v in sorted(last.items(), key=lambda x: -x[1][0])]
+    seen = set(last)
+    try:
+        for page in range(5):
+            res = clickup("GET", f"/list/{list_id}/task?page={page}"
+                          "&order_by=updated&include_closed=true&subtasks=true")
+            for t in res["tasks"]:
+                if t["id"] not in seen:
+                    out.append(dict(id=t["id"], name=t["name"], recent=False))
+                    seen.add(t["id"])
+            if res.get("last_page", True):
+                break
+    except Exception as e:  # history alone is still useful
+        print("task fetch failed:", e, file=sys.stderr)
+    TASK_CACHE[list_id] = out
+    return out
+
+
+# --- drafts ---------------------------------------------------------------
+
+def draft_path(monday):
+    return f"data/drafts/{monday}.json"
+
+
+def new_draft(monday):
+    days = suggest.build(monday)
+    blocks, meta = [], []
+    for d in days:
+        for b in d["blocks"]:
+            blocks.append(dict(
+                id=uuid.uuid4().hex[:12], start=b["start"].isoformat(),
+                end=b["end"].isoformat(), kind=b["kind"],
+                list_id=b.get("list_id"), task_id=b.get("task_id"),
+                task=b.get("task"), title=b.get("title"),
+                repos=b.get("repos", []), why=b.get("why"),
+                clickup_id=None))
+        meta.append(dict(date=d["date"], off=d.get("off"), flags=d["flags"],
+                         activity=[[a.isoformat(), b.isoformat()]
+                                   for a, b in d.get("activity", [])]))
+    return dict(monday=monday.isoformat(), blocks=blocks, days=meta,
+                created=datetime.now(timezone.utc).isoformat())
+
+
+def load_draft(monday, regenerate=False):
+    path = draft_path(monday)
+    with LOCK:
+        if os.path.exists(path) and not regenerate:
+            with open(path) as f:
+                return json.load(f)
+        if regenerate and os.path.exists(path):
+            with open(path) as f:
+                old = json.load(f)
+            if any(b.get("clickup_id") for b in old["blocks"]):
+                raise RuntimeError("week already (partly) submitted")
+        d = new_draft(monday)
+        save_draft(monday, d)
+        return d
+
+
+def save_draft(monday, d):
+    os.makedirs("data/drafts", exist_ok=True)
+    tmp = draft_path(monday) + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f, indent=1)
+    os.replace(tmp, draft_path(monday))
+
+
+def update_blocks(monday, blocks):
+    with LOCK:
+        d = json.load(open(draft_path(monday)))
+        submitted = {b["id"]: b for b in d["blocks"] if b.get("clickup_id")}
+        # submitted blocks are immutable
+        d["blocks"] = list(submitted.values()) + [
+            b for b in blocks if b["id"] not in submitted]
+        d["updated"] = datetime.now(timezone.utc).isoformat()
+        save_draft(monday, d)
+        return d
+
+
+def submit(monday):
+    with LOCK:
+        d = json.load(open(draft_path(monday)))
+        todo = [b for b in d["blocks"] if not b.get("clickup_id")]
+        bad = [b for b in todo if not b.get("list_id") or not (b.get("task_id") or b.get("task"))]
+        if bad:
+            raise RuntimeError(f"{len(bad)} block(s) without project or task")
+        created, new_tasks = 0, {}
+        try:
+            for b in sorted(todo, key=lambda b: b["start"]):
+                if not b.get("task_id"):
+                    key = (b["list_id"], b["task"].strip().lower())
+                    if key not in new_tasks:
+                        t = clickup("POST", f"/list/{b['list_id']}/task",
+                                    dict(name=b["task"].strip(), assignees=[int(USER)]))
+                        new_tasks[key] = t["id"]
+                        TASK_CACHE.pop(b["list_id"], None)
+                    b["task_id"] = new_tasks[key]
+                res = clickup("POST", f"/team/{TEAM}/time_entries", dict(
+                    start=ms(b["start"]), duration=ms(b["end"]) - ms(b["start"]),
+                    tid=b["task_id"], billable=False, description="",
+                    assignee=int(USER)))
+                b["clickup_id"] = str(res["data"]["id"])
+                created += 1
+        finally:
+            # persist progress even if a request failed midway
+            if created:
+                d["submitted"] = datetime.now(timezone.utc).isoformat()
+            save_draft(monday, d)
+        return dict(created=created, new_tasks=len(new_tasks), draft=d)
+
+
+# --- HTTP -----------------------------------------------------------------
+
+class Handler(SimpleHTTPRequestHandler):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, directory=STATIC, **kw)
+
+    def log_message(self, fmt, *args):
+        if "/api/" in str(args[0] if args else ""):
+            super().log_message(fmt, *args)
+
+    def send_json(self, obj, code=200):
+        body = json.dumps(obj, default=suggest.to_json).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n) or b"null")
+
+    def route(self, method):
+        url = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        monday = date.fromisoformat(q["monday"]) if "monday" in q else None
+        p = url.path
+        if method == "GET" and p == "/api/projects":
+            return projects()
+        if method == "GET" and p == "/api/tasks":
+            return tasks(q["list"])
+        if method == "GET" and p == "/api/week":
+            return load_draft(monday)
+        if method == "GET" and p == "/api/existing":
+            return existing_entries(monday)
+        if method == "GET" and p == "/api/notes":
+            return dict(text=open("data/notes.md").read())
+        if method == "POST" and p == "/api/regenerate":
+            return load_draft(monday, regenerate=True)
+        if method == "PUT" and p == "/api/week":
+            return update_blocks(monday, self.body()["blocks"])
+        if method == "POST" and p == "/api/submit":
+            return submit(monday)
+        return None
+
+    def handle_api(self, method):
+        try:
+            res = self.route(method)
+            if res is None:
+                return self.send_json(dict(error="not found"), 404)
+            self.send_json(res)
+        except Exception as e:
+            self.send_json(dict(error=str(e)), 500)
+
+    def do_GET(self):
+        if self.path.startswith("/api/"):
+            return self.handle_api("GET")
+        super().do_GET()
+
+    def do_PUT(self):
+        self.handle_api("PUT")
+
+    def do_POST(self):
+        self.handle_api("POST")
+
+
+if __name__ == "__main__":
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8790
+    print(f"horae on http://127.0.0.1:{port}")
+    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>horae</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.15/index.global.min.js"></script>
+</head>
+<body>
+  <header>
+    <h1>horae</h1>
+    <div class="nav">
+      <button id="prev" title="Previous week">‹</button>
+      <span id="week-label"></span>
+      <button id="next" title="Next week">›</button>
+      <button id="today">This week</button>
+    </div>
+    <span id="status"></span>
+    <div class="actions">
+      <button id="regenerate">Regenerate</button>
+      <button id="submit" class="primary">Sign off &amp; submit</button>
+    </div>
+  </header>
+  <main>
+    <div id="calendar"></div>
+    <aside>
+      <section id="editor" hidden>
+        <h2>Block</h2>
+        <div id="ed-time"></div>
+        <label>Project
+          <select id="ed-project"></select>
+        </label>
+        <label>Task
+          <input id="ed-task" list="ed-tasks" autocomplete="off" placeholder="pick or type a new task">
+          <datalist id="ed-tasks"></datalist>
+        </label>
+        <div id="ed-new" class="hint" hidden>A new task with this name will be created on submit.</div>
+        <div id="ed-evidence" class="hint"></div>
+        <button id="ed-delete" class="danger">Delete block</button>
+      </section>
+      <section>
+        <h2>Week <span id="week-total"></span></h2>
+        <table id="by-project"></table>
+        <table id="by-day"></table>
+      </section>
+      <section>
+        <h2>Flags</h2>
+        <ul id="flags"></ul>
+      </section>
+      <section>
+        <details>
+          <summary>Notes (data/notes.md)</summary>
+          <pre id="notes"></pre>
+        </details>
+      </section>
+      <p class="hint">Drag to move, drag edges to resize, select an empty range to add a block,
+        click a block to edit it, Delete removes the selected block. Grey: already in ClickUp.
+        Shaded: recorded activity.</p>
+    </aside>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
