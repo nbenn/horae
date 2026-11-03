@@ -252,6 +252,14 @@ def submit(monday):
         bad = [b for b in todo if not b.get("list_id") or not (b.get("task_id") or b.get("task"))]
         if bad:
             raise RuntimeError(f"{len(bad)} block(s) without project or task")
+        # never submit overlapping entries, also not against what's in ClickUp
+        mine = {b.get("clickup_id") for b in d["blocks"]}
+        spans = [(ms(b["start"]), ms(b["end"])) for b in d["blocks"]] + [
+            (ms(e["start"]), ms(e["end"])) for e in existing_entries(monday)
+            if e["id"] not in mine]
+        spans.sort()
+        if any(b[0] < a[1] for a, b in zip(spans, spans[1:])):
+            raise RuntimeError("some entries overlap; fix them before submitting")
         created, new_tasks = 0, {}
         try:
             for b in sorted(todo, key=lambda b: b["start"]):

@@ -446,7 +446,7 @@ def tidy(draft, cap=MAX_BLOCK_H):
                 part["id"] = os.urandom(6).hex()
             final.append(part)
             t += timedelta(minutes=30 * k)
-    draft["blocks"] = final
+    draft["blocks"] = suggest.resolve_overlaps(final)
     return draft
 
 

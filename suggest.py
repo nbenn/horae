@@ -282,6 +282,43 @@ def subtract(span, cuts):
     return segs
 
 
+def resolve_overlaps(blocks, flags=None):
+    """Enforce that no two blocks overlap. Higher priority blocks keep their
+    time: submitted entries, then meetings, then work; among equals the
+    earlier, then the longer one wins. Lower priority blocks are trimmed
+    around them (or split, if one sits in the middle); pieces shorter than 30
+    minutes are dropped, except for meetings. Works on datetimes or ISO
+    strings and keeps whichever it was given."""
+    def dt(x):
+        return x if isinstance(x, datetime) else datetime.fromisoformat(x.replace("Z", "+00:00"))
+
+    def back(x, like):
+        return x if isinstance(like, datetime) else x.isoformat()
+
+    def prio(b):
+        s, e = dt(b["start"]), dt(b["end"])
+        return (-(2 if b.get("clickup_id") else 1 if b.get("kind") == "meeting" else 0),
+                s, -(e - s))
+
+    placed, out = [], []
+    for b in sorted(blocks, key=prio):
+        s, e = dt(b["start"]), dt(b["end"])
+        segs = subtract((s, e), sorted(placed))
+        min_len = timedelta(0) if b.get("kind") == "meeting" else SLOT
+        segs = [(a, z) for a, z in segs if z - a >= max(min_len, timedelta(minutes=1))]
+        if flags is not None and segs != [(s, e)]:
+            what = b.get("title") or b.get("task") or "block"
+            flags.append(f"{'dropped' if not segs else 'trimmed'} '{what}' at "
+                         f"{s.astimezone(TZ):%a %H:%M} to avoid an overlap")
+        for i, (a, z) in enumerate(segs):
+            part = dict(b, start=back(a, b["start"]), end=back(z, b["end"]))
+            if i and "id" in b:
+                part["id"] = os.urandom(6).hex()
+            out.append(part)
+            placed.append((a, z))
+    return sorted(out, key=lambda b: dt(b["start"]))
+
+
 def split_block(s, e):
     n_slots = round((e - s) / SLOT)
     if n_slots <= 0:
@@ -432,9 +469,7 @@ def suggest_day(day, events, cal, notes, projects, mhist, tasks, off):
                     task_id=tid, task=name, new_task=new, repos=top,
                     why="activity"))
     blocks = absorb_short(sorted(blocks, key=lambda b: b["start"]))
-    for a, b in zip(blocks, blocks[1:]):
-        if b["start"] < a["end"]:
-            flags.append(f"overlap at {b['start']:%H:%M}")
+    blocks = resolve_overlaps(blocks, flags)
     total =sum(hours(b["end"] - b["start"]) for b in blocks)
     if total > 10:
         flags.append(f"long day ({total:.1f}h)")

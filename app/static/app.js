@@ -118,7 +118,9 @@ const calendar = new FullCalendar.Calendar($("calendar"), {
   selectMirror: true,
   selectMinDistance: 10, // a plain click must not create a block, only a drag
   dateClick: () => { if (state.selected) select(null); },
-  eventOverlap: true,
+  // entries must never overlap; the shaded activity in the background doesn't count
+  eventOverlap: (still) => still.display === "background",
+  selectOverlap: (ev) => ev.display === "background",
   dayHeaderContent: (arg) => dayHeader(arg.date),
   eventContent: (arg) => eventContent(arg.event),
   eventClassNames: (arg) => arg.event.extendedProps.classes || [],
@@ -156,11 +158,11 @@ function dayHeader(date) {
   const iso = isoDate(date);
   const label = date.toLocaleDateString([], { weekday: "short", day: "2-digit", month: "2-digit" });
   const meta = state.draft?.days.find((d) => d.date === iso);
-  if (meta?.off) return { html: `${label}<span class="day-off">off</span>` };
+  if (meta?.off) return { html: `${label}<br><span class="day-off">off</span>` };
   const tot = (state.draft?.blocks || [])
     .filter((b) => isoDate(new Date(b.start)) === iso)
     .reduce((s, b) => s + hours(b), 0);
-  return { html: `${label}<span class="day-total">${fmtH(tot)}</span>` };
+  return { html: `${label}<br><span class="day-total">${fmtH(tot)}</span>` };
 }
 
 function eventContent(ev) {
@@ -257,6 +259,9 @@ function renderSummary() {
   const flags = state.draft.days.flatMap((d) => d.flags.map((f) => `${d.date.slice(5)}: ${f}`));
   const unassigned = state.draft.blocks.filter((b) => !b.list_id || !(b.task_id || b.task)).length;
   if (unassigned) flags.unshift(`${unassigned} block(s) without project or task`);
+  const clashes = overlapping().filter((b) => !b.clickup_id);
+  if (clashes.length) flags.unshift(`${clashes.length} block(s) overlap another entry: ${
+    clashes.map((b) => `${new Date(b.start).toLocaleDateString([], { weekday: "short" })} ${fmtTime(new Date(b.start))}`).join(", ")}`);
   $("flags").innerHTML = flags.map((f) => `<li>${esc(f)}</li>`).join("") || "<li>none</li>";
 }
 
@@ -265,7 +270,13 @@ async function renderEditor() {
   $("editor").hidden = !b;
   if (!b) return;
   const s = new Date(b.start), e = new Date(b.end);
-  $("ed-time").textContent = `${s.toLocaleDateString([], { weekday: "short", day: "2-digit", month: "2-digit" })} ${fmtTime(s)}–${fmtTime(e)} (${fmtH(hours(b))})${b.clickup_id ? " · submitted" : ""}`;
+  $("ed-time").textContent = `${s.toLocaleDateString([], { weekday: "long", day: "2-digit", month: "2-digit" })}${b.clickup_id ? " · submitted" : ""}`;
+  for (const [id, d] of [["ed-start", s], ["ed-end", e]]) {
+    const el = $(id);
+    if (document.activeElement !== el) { el.value = hhmm(d, id === "ed-end" && d.getDate() !== s.getDate()); el.classList.remove("invalid"); }
+    el.disabled = !!b.clickup_id;
+  }
+  $("ed-dur").textContent = fmtH(hours(b));
   const proj = $("ed-project"), inp = $("ed-task");
   if (document.activeElement !== proj) proj.value = b.list_id ? (project(b.list_id)?.name || b.list_id) : "";
   if (document.activeElement !== inp) inp.value = b.task || "";
@@ -352,6 +363,88 @@ function select(id) {
 
 function addProject(listId, name) {
   if (!project(listId)) state.projects.push({ list_id: listId, name, key: null });
+}
+
+// --- start / end times -------------------------------------------------------
+
+function hhmm(d, midnight = false) {
+  if (midnight) return "24:00"; // block ending at midnight of the next day
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+// minutes since midnight from "9", "930", "9:30", "09:30" or "24:00"; null if invalid
+function parseTime(text) {
+  const m = text.trim().match(/^(\d{1,2})(?::?(\d{2}))?$/);
+  if (!m) return null;
+  const h = +m[1], min = +(m[2] || 0);
+  if (min > 59 || h > 24 || (h === 24 && min)) return null;
+  return h * 60 + min;
+}
+
+// every other entry of the week as [start, end, label]: draft blocks and
+// entries already in ClickUp
+function obstacles(exceptId) {
+  const submitted = new Set(state.draft.blocks.map((b) => b.clickup_id).filter(Boolean));
+  return [
+    ...state.draft.blocks.filter((b) => b.id !== exceptId)
+      .map((b) => [new Date(b.start), new Date(b.end), b.task || b.title || "another block"]),
+    ...state.existing.filter((e) => !submitted.has(e.id))
+      .map((e) => [new Date(e.start), new Date(e.end), `${e.task || "an entry"} in ClickUp`]),
+  ];
+}
+
+// blocks that overlap any other entry
+function overlapping() {
+  return state.draft.blocks.filter((b) => {
+    const s = new Date(b.start), e = new Date(b.end);
+    return obstacles(b.id).some(([os, oe]) => os < e && oe > s);
+  });
+}
+
+function commitTime(which) {
+  const b = block(state.selected);
+  const el = $(which === "start" ? "ed-start" : "ed-end");
+  if (!b || b.clickup_id) return;
+  const mins = parseTime(el.value);
+  const day = new Date(b.start);
+  day.setHours(0, 0, 0, 0);
+  const t = mins === null ? null : new Date(day.getTime() + mins * 6e4);
+  const start = which === "start" ? t : new Date(b.start);
+  const end = which === "end" ? t : new Date(b.end);
+  const clash = t && end > start && obstacles(b.id).find(([s, e]) => s < end && e > start);
+  if (!t || end <= start || clash) {
+    el.classList.add("invalid");
+    status(mins === null ? "times are HH:MM, e.g. 9:30 or 1400"
+      : end <= start ? "the end has to be after the start"
+      : `that would overlap ${clash[2]} (${fmtTime(clash[0])}–${fmtTime(clash[1])})`);
+    return;
+  }
+  el.classList.remove("invalid");
+  el.value = hhmm(t, mins === 24 * 60);
+  b.start = start.toISOString();
+  b.end = end.toISOString();
+  changed();
+}
+
+for (const which of ["start", "end"]) {
+  const el = $(which === "start" ? "ed-start" : "ed-end");
+  el.addEventListener("change", () => commitTime(which));
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); commitTime(which); el.select(); }
+    if (e.key === "Escape") { el.blur(); render(); }
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      const mins = parseTime(el.value);
+      if (mins === null) return;
+      // snap to the 30 minute grid, then step
+      const step = e.key === "ArrowUp" ? 30 : -30;
+      const snapped = mins % 30 ? (step > 0 ? Math.ceil(mins / 30) * 30 : Math.floor(mins / 30) * 30) : mins + step;
+      const v = Math.max(0, Math.min(24 * 60, snapped));
+      el.value = `${String(Math.floor(v / 60)).padStart(2, "0")}:${String(v % 60).padStart(2, "0")}`;
+      commitTime(which);
+    }
+  });
+  el.addEventListener("focus", () => el.select());
 }
 
 function setProject(b, listId) {
@@ -533,6 +626,8 @@ $("submit").addEventListener("click", async () => {
   if (!todo.length) return alert("Nothing to submit.");
   const bad = todo.filter((b) => !b.list_id || !(b.task_id || b.task));
   if (bad.length) return alert(`${bad.length} block(s) still need a project and task.`);
+  const clashes = overlapping().filter((b) => !b.clickup_id);
+  if (clashes.length) return alert(`${clashes.length} block(s) overlap another entry. Fix them (or press Tidy) before submitting.`);
   const byProject = new Map();
   for (const b of todo) byProject.set(b.list_id, (byProject.get(b.list_id) || 0) + hours(b));
   const newTasks = new Set(todo.filter((b) => !b.task_id).map((b) => `${project(b.list_id)?.name}: ${b.task}`));

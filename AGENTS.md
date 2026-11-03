@@ -16,6 +16,11 @@ ClickUp (the basis for client billing).
 ## Time tracking conventions
 
 - 30 minute granularity; avoid many small blocks, typical blocks are 1.5-2.5h.
+- Entries must never overlap. `suggest.resolve_overlaps()` enforces it after
+  suggesting and after every tidy/AI pass (submitted entries win over
+  meetings, meetings over work; losers are trimmed, split or dropped and
+  flagged); the UI refuses overlapping drags, selections and typed times; the
+  server refuses to submit overlaps, also against entries already in ClickUp.
 - Only one project can be billed at any point in time. Parallel work is resolved
   by making tracked time per day roughly proportional to time spent per task.
 - Billing is usually aggregated (e.g. per repo/project), not per GitHub issue.

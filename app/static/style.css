@@ -38,10 +38,10 @@ body {
 
 header {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   white-space: nowrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 8px 16px;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
@@ -52,9 +52,9 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: v
 
 .nav { display: flex; align-items: center; gap: 6px; }
 #week-label { text-align: center; font-weight: 600; }
-/* status takes the leftover width so changing messages never move the layout */
-#status { color: var(--muted); font-size: 12px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.actions { display: flex; gap: 6px; flex-shrink: 0; }
+/* fixed width, so changing messages never re-wrap the header (full text on hover) */
+#status { color: var(--muted); font-size: 12px; width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 
 button {
   font: inherit;
@@ -74,7 +74,7 @@ main {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 1fr 340px;
+  grid-template-columns: 1fr clamp(260px, 28vw, 340px);
 }
 
 #calendar { padding: 8px; min-height: 0; }
@@ -107,6 +107,9 @@ select, input {
 #ed-time { font-weight: 600; }
 #ed-evidence { margin: 8px 0; }
 .row { display: flex; gap: 6px; flex-wrap: wrap; }
+.times { display: flex; align-items: center; gap: 6px; margin: 6px 0 4px; }
+.times input.time { width: 64px; display: inline-block; margin: 0; text-align: center; font-variant-numeric: tabular-nums; }
+.times input.invalid { border-color: var(--danger); }
 
 /* in-page pickers (native select/datalist popups misbehave in embedded browsers) */
 .field { position: relative; margin-bottom: 4px; }
