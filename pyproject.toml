@@ -11,6 +11,7 @@ dependencies = [
 
 [project.optional-dependencies]
 anthropic = ["anthropic"]
+dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
 horae = "horae.__main__:cli"
@@ -24,3 +25,21 @@ include = ["horae*"]
 
 [tool.setuptools.package-data]
 "horae.web" = ["static/*"]
+"horae.ai" = ["conventions.md"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP"]
+ignore = [
+  "E731",  # small lambdas are fine
+  "B905",  # zip(xs, xs[1:]) is meant to stop early
+]
+
+[tool.ruff.lint.per-file-ignores]
+"horae/ai/assign.py" = ["E501"]  # the system prompt is kept as written
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

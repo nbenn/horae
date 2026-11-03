@@ -9,7 +9,7 @@ caller.
 import copy
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 from . import storage
 from .blocks import block_day, resolve_overlaps, seconds
@@ -36,7 +36,7 @@ def new_draft(monday):
     # `suggested` keeps the untouched suggestion so edits can be learned from
     return dict(monday=monday.isoformat(), blocks=blocks, days=meta,
                 suggested=copy.deepcopy(blocks),
-                created=datetime.now(timezone.utc).isoformat())
+                created=datetime.now(UTC).isoformat())
 
 
 def frozen(d, b):
@@ -115,7 +115,7 @@ def update_blocks(monday, blocks):
         keep_ids = {b["id"] for b in keep}
         d["blocks"] = keep + [b for b in blocks if b["id"] not in keep_ids
                               and block_day(b) not in locked]
-        d["updated"] = datetime.now(timezone.utc).isoformat()
+        d["updated"] = datetime.now(UTC).isoformat()
         save(monday, d)
         return d
 

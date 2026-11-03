@@ -10,10 +10,9 @@ CLI: python -m horae serve [PORT]   (default 8790, binds to 127.0.0.1)
 import copy
 import json
 import os
-import sys
 import threading
 from collections import Counter
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -39,7 +38,7 @@ def projects():
     cfg = Projects().p
     out = [dict(list_id=p["list"], name=p["name"], key=k) for k, p in cfg.items()]
     known = {p["list_id"] for p in out}
-    cutoff = datetime.now(timezone.utc) - timedelta(days=365)
+    cutoff = datetime.now(UTC) - timedelta(days=365)
     hours = Counter()
     names = {}
     for h in backends.load().history():
@@ -174,7 +173,7 @@ def submit(monday, progress=lambda done, total: None):
         finally:
             # persist progress even if a request failed midway
             if created:
-                d["submitted"] = datetime.now(timezone.utc).isoformat()
+                d["submitted"] = datetime.now(UTC).isoformat()
                 drafts.record_feedback(d)
             drafts.save(monday, d)
         return dict(created=created, new_tasks=len(new_tasks), draft=d)

@@ -61,7 +61,7 @@ def call_synthetic(key, system, user, schema):
             "name": "assignments", "schema": js, "strict": True}})
     except urllib.error.HTTPError as e:
         if e.code != 400:
-            raise RuntimeError(f"synthetic: {e.code} {e.read().decode()[:300]}")
+            raise RuntimeError(f"synthetic: {e.code} {e.read().decode()[:300]}") from e
         text = post({"type": "json_object"})  # model without schema support
     try:
         return parse_result(text, schema)
@@ -98,7 +98,7 @@ def call_cli(system, user, schema):
     try:
         out = json.loads(res.stdout)
     except json.JSONDecodeError:
-        raise RuntimeError(f"claude CLI failed: {res.stderr or res.stdout}"[:500])
+        raise RuntimeError(f"claude CLI failed: {res.stderr or res.stdout}"[:500]) from None
     if out.get("is_error"):
         raise RuntimeError(f"claude CLI: {out.get('result')}")
     return schema.model_validate(out["structured_output"])

@@ -6,7 +6,8 @@ directory named by HORAE_CONFIG); the repository only carries the
 
   horae.toml        timezone, billing backend, storage, AI, data sources
   projects.toml     activity signals -> billing projects (lists)
-  ai-conventions.md how you book time, passed to the AI step
+  ai-conventions.md how you book time, passed to the AI step (optional;
+                    template: horae/ai/conventions.md)
 """
 
 import os

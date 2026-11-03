@@ -15,7 +15,7 @@ import json
 import os
 import subprocess
 import sys
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 
 from ..blocks import parse_ts
 from . import Source
@@ -184,7 +184,7 @@ class GitHub(Source):
         # normalise timestamps to UTC ISO strings and keep only the requested range
         for e in events:
             t = datetime.fromisoformat(e["ts"].replace("Z", "+00:00"))
-            e["ts"] = t.astimezone(timezone.utc).isoformat()
+            e["ts"] = t.astimezone(UTC).isoformat()
         events = sorted((e for e in events if lo <= e["ts"][:10] < hi),
                         key=lambda e: e["ts"])
         os.makedirs(self.raw(), exist_ok=True)

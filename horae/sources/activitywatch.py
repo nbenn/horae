@@ -18,7 +18,7 @@ import json
 import os
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 
 from . import Source
 
@@ -138,6 +138,6 @@ class ActivityWatch(Source):
             path = self.raw(f"{stream}-{frm}_{to}.jsonl.gz")
             with gzip.open(path, "wt") as f:
                 for e in evs:
-                    f.write(json.dumps(dict(e, start=e["start"].astimezone(timezone.utc).isoformat(),
-                                            end=e["end"].astimezone(timezone.utc).isoformat())) + "\n")
+                    f.write(json.dumps(dict(e, start=e["start"].astimezone(UTC).isoformat(),
+                                            end=e["end"].astimezone(UTC).isoformat())) + "\n")
             print(f"{path}: {len(evs)} events")

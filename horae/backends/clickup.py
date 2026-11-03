@@ -16,7 +16,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 
 from ..blocks import TZ, dt
 from ..config import keychain
@@ -48,7 +48,7 @@ class ClickUp(Backend):
         try:
             return json.load(urllib.request.urlopen(req, timeout=30))
         except urllib.error.HTTPError as e:
-            raise RuntimeError(f"ClickUp {method} {path}: {e.code} {e.read().decode()}")
+            raise RuntimeError(f"ClickUp {method} {path}: {e.code} {e.read().decode()}") from e
 
     def _entries(self, lo_ms, hi_ms, tags=False):
         return self.call("GET", f"/team/{self.team}/time_entries?start_date={lo_ms}"
@@ -75,7 +75,7 @@ class ClickUp(Backend):
     def existing(self, lo, hi):
         out = []
         for e in self._entries(ms(lo), ms(hi)):
-            s = datetime.fromtimestamp(int(e["start"]) / 1000, timezone.utc)
+            s = datetime.fromtimestamp(int(e["start"]) / 1000, UTC)
             out.append(dict(
                 id=e["id"], start=s.isoformat(),
                 end=(s + timedelta(milliseconds=int(e["duration"]))).isoformat(),

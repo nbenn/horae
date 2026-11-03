@@ -6,7 +6,8 @@ each source may tell about a block (see Source.describe: agent prompts, task
 directories, PR and issue titles, commit messages) and picks an existing task
 of the block's list or proposes a new one, keeping work streams consistent
 across the week and with the weeks before. How you book time is described in
-config/ai-conventions.md and becomes part of the system prompt.
+config/ai-conventions.md (template: conventions.md here) and becomes part of
+the system prompt.
 
 CLI: python -m horae ai MONDAY [--dump]   (prints the assignment, changes nothing)
 """
@@ -57,9 +58,11 @@ describe the week's work streams in two or three sentences.
 
 
 def system():
+    """The system prompt with your booking conventions (config/ai-conventions.md,
+    else the generic ones shipped with horae)."""
     p = path("ai-conventions.md")
     if not os.path.exists(p):
-        p = path("ai-conventions.example.md")
+        p = os.path.join(os.path.dirname(__file__), "conventions.md")
     with open(p) as f:
         return SYSTEM.replace("{conventions}", f.read())
 
@@ -197,8 +200,8 @@ def build_request(draft, scope="all"):
         if b not in blocks and b.get("task"):
             fixed[(names.get(b.get("list_id"), b.get("list_id")), b.get("task_id"), b["task"])] += \
                 (ms(b["end"]) - ms(b["start"])) / 3600
-    week_tasks = [dict(list=l, task_id=t, task=n, hours=round(h, 1))
-                  for (l, t, n), h in fixed.most_common()]
+    week_tasks = [dict(list=lst, task_id=t, task=n, hours=round(h, 1))
+                  for (lst, t, n), h in fixed.most_common()]
     notes = [f"{n['start']}{'..' + str(n['end']) if n['end'] != n['start'] else ''}: {n['text']}"
              for n in (n for s in srcs for n in s.notes())
              if lo.date() <= n["end"] and n["start"] < hi.date()]

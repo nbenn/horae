@@ -13,7 +13,6 @@ Run from the repository root (config/ and data/ are relative to it).
 
 import json
 import sys
-from datetime import date
 
 
 def collect(name, frm, to):
