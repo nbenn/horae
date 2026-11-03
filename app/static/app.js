@@ -21,6 +21,14 @@ function isoDate(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+// ISO 8601 week number (weeks start on Monday, week 1 holds the first Thursday)
+function isoWeek(iso) {
+  const d = new Date(iso + "T12:00:00");
+  d.setDate(d.getDate() + 3 - ((d.getDay() + 6) % 7)); // Thursday of this week
+  const jan4 = new Date(d.getFullYear(), 0, 4);
+  return 1 + Math.round(((d - jan4) / 864e5 - 3 + ((jan4.getDay() + 6) % 7)) / 7);
+}
+
 function mondayOf(d) {
   const x = new Date(d);
   x.setHours(12, 0, 0, 0);
@@ -112,6 +120,9 @@ const calendar = new FullCalendar.Calendar($("calendar"), {
   initialView: "timeGridWeek",
   headerToolbar: false,
   firstDay: 1,
+  weekNumbers: true,
+  weekNumberCalculation: "ISO",
+  weekText: "W",
   height: "100%",
   allDaySlot: true,
   allDayText: "",
@@ -605,7 +616,7 @@ document.addEventListener("keydown", (e) => {
 async function load(monday) {
   state.monday = monday;
   state.selected = null;
-  $("week-label").textContent = `${monday} – ${addDays(monday, 6)}`;
+  $("week-label").textContent = `W${String(isoWeek(monday)).padStart(2, "0")} · ${monday} – ${addDays(monday, 6)}`;
   calendar.gotoDate(monday);
   status("loading…");
   try {
