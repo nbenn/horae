@@ -31,13 +31,16 @@
       <section id="editor" hidden>
         <h2>Block</h2>
         <div id="ed-time"></div>
-        <label>Project
-          <select id="ed-project"></select>
-        </label>
-        <label>Task
-          <input id="ed-task" list="ed-tasks" autocomplete="off" placeholder="pick or type a new task">
-          <datalist id="ed-tasks"></datalist>
-        </label>
+        <label for="ed-project">Project</label>
+        <div class="field">
+          <input id="ed-project" autocomplete="off" placeholder="— let AI pick —">
+          <ul class="picker" id="ed-project-list" hidden></ul>
+        </div>
+        <label for="ed-task">Task</label>
+        <div class="field">
+          <input id="ed-task" autocomplete="off" placeholder="— let AI pick —">
+          <ul class="picker" id="ed-task-list" hidden></ul>
+        </div>
         <div class="hint">Pick a task, type a new name, or paste a ClickUp task ID or link.</div>
         <div id="ed-new" class="hint" hidden></div>
         <div id="ed-evidence" class="hint"></div>

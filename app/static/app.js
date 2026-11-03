@@ -65,6 +65,7 @@ async function api(method, path, body) {
 
 function status(msg) {
   $("status").textContent = msg;
+  $("status").title = msg;
 }
 
 async function tasksFor(listId) {
@@ -115,6 +116,8 @@ const calendar = new FullCalendar.Calendar($("calendar"), {
   editable: true,
   selectable: true,
   selectMirror: true,
+  selectMinDistance: 10, // a plain click must not create a block, only a drag
+  dateClick: () => { if (state.selected) select(null); },
   eventOverlap: true,
   dayHeaderContent: (arg) => dayHeader(arg.date),
   eventContent: (arg) => eventContent(arg.event),
@@ -263,27 +266,81 @@ async function renderEditor() {
   if (!b) return;
   const s = new Date(b.start), e = new Date(b.end);
   $("ed-time").textContent = `${s.toLocaleDateString([], { weekday: "short", day: "2-digit", month: "2-digit" })} ${fmtTime(s)}–${fmtTime(e)} (${fmtH(hours(b))})${b.clickup_id ? " · submitted" : ""}`;
-  const sel = $("ed-project");
-  sel.innerHTML = `<option value="">— let AI pick —</option>` +
-    state.projects.map((p) => `<option value="${p.list_id}">${esc(p.name)}</option>`).join("") +
-    `<option value="__other">Other list (paste ID or link)…</option>`;
-  sel.value = b.list_id || "";
-  if (b.list_id && !project(b.list_id)) {
-    sel.insertAdjacentHTML("beforeend", `<option value="${b.list_id}">${b.list_id}</option>`);
-    sel.value = b.list_id;
-  }
-  const inp = $("ed-task");
+  const proj = $("ed-project"), inp = $("ed-task");
+  if (document.activeElement !== proj) proj.value = b.list_id ? (project(b.list_id)?.name || b.list_id) : "";
   if (document.activeElement !== inp) inp.value = b.task || "";
-  for (const el of [sel, inp, $("ed-delete"), $("ed-ai"), $("ed-split")]) el.disabled = !!b.clickup_id;
+  for (const el of [proj, inp, $("ed-delete"), $("ed-ai"), $("ed-split")]) el.disabled = !!b.clickup_id;
   $("ed-split").disabled ||= hours(b) < 1;
   $("ed-new").hidden = !(b.task && !b.task_id);
   $("ed-new").textContent = `New task "${b.task}" will be created in ${project(b.list_id)?.name || "the chosen list"} on submit.`;
   $("ed-evidence").textContent = [b.ai_reason ? `AI: ${b.ai_reason}` : null, b.title,
     (b.repos || []).length ? `repos: ${b.repos.join(", ")}` : null, b.why]
     .filter(Boolean).join(" · ");
-  const ts = await tasksFor(b.list_id);
-  if (state.selected !== b.id) return;
-  $("ed-tasks").innerHTML = ts.map((t) => `<option value="${esc(t.name)}">${t.recent ? "recent" : ""}</option>`).join("");
+  tasksFor(b.list_id); // warm the cache for the task picker
+}
+
+// --- picker ------------------------------------------------------------------
+
+// A text input with an in-page option list. `options(query)` returns
+// [{value, label, tag}], `pick(option)` gets the chosen option, or
+// {free: text} when the user confirms text that isn't an option.
+function makePicker(input, list, options, pick) {
+  let items = [], active = -1, typed = false;
+
+  async function open() {
+    const q = typed ? input.value.trim().toLowerCase() : "";
+    items = (await options(q)).slice(0, 60);
+    active = items.length ? 0 : -1;
+    list.innerHTML = items.map((o, i) =>
+      `<li data-i="${i}" class="${i === active ? "active" : ""}"><span>${esc(o.label)}</span>${o.tag ? `<span class="tag">${esc(o.tag)}</span>` : ""}</li>`).join("");
+    list.hidden = !items.length;
+  }
+
+  function close() {
+    list.hidden = true;
+    typed = false;
+  }
+
+  function highlight(i) {
+    active = i;
+    [...list.children].forEach((li, j) => li.classList.toggle("active", j === i));
+    list.children[i]?.scrollIntoView({ block: "nearest" });
+  }
+
+  function confirm(o) {
+    close();
+    input.blur();
+    pick(o);
+  }
+
+  input.addEventListener("focus", () => { typed = false; open(); input.select(); });
+  input.addEventListener("input", () => { typed = true; open(); });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); highlight(Math.min(active + 1, items.length - 1)); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); highlight(Math.max(active - 1, 0)); }
+    else if (e.key === "Enter") {
+      e.preventDefault();
+      if (typed && (active < 0 || !items[active].label.toLowerCase().includes(input.value.trim().toLowerCase())))
+        confirm({ free: input.value.trim() });
+      else if (active >= 0) confirm(items[active]);
+      else confirm({ free: input.value.trim() });
+    } else if (e.key === "Escape") { close(); input.blur(); render(); }
+  });
+  // mousedown instead of click so the input's blur doesn't close the list first
+  list.addEventListener("mousedown", (e) => {
+    const li = e.target.closest("li");
+    if (!li) return;
+    e.preventDefault();
+    confirm(items[+li.dataset.i]);
+  });
+  input.addEventListener("blur", () => {
+    if (list.hidden) return;
+    const text = input.value.trim();
+    const wasTyped = typed;
+    close();
+    if (wasTyped) pick({ free: text });
+    else render();
+  });
 }
 
 function select(id) {
@@ -297,64 +354,77 @@ function addProject(listId, name) {
   if (!project(listId)) state.projects.push({ list_id: listId, name, key: null });
 }
 
-$("ed-project").addEventListener("change", async (e) => {
-  const b = block(state.selected);
-  let listId = e.target.value || null;
-  if (listId === "__other") {
-    const ref = prompt("ClickUp list ID or link:");
-    listId = null;
-    if (ref) {
-      try {
-        const l = await api("GET", `/api/resolve?kind=list&ref=${encodeURIComponent(ref)}`);
-        addProject(l.list_id, l.name);
-        listId = l.list_id;
-      } catch (err) {
-        status(`could not find that list: ${err.message}`);
-      }
-    }
-    if (!listId) return render();
-  }
+function setProject(b, listId) {
+  if (b.list_id === listId) return render();
   b.list_id = listId;
   b.task_id = null;
   b.task = null;
   b.task_source = null; // project chosen, task still open for the AI
   b.ai_reason = null;
-  $("ed-task").value = "";
   state.last = { list_id: b.list_id, task_id: null, task: null };
-  changed();
-});
-
-async function setTask(b, name) {
-  const match = (await tasksFor(b.list_id)).find((t) => t.name.trim().toLowerCase() === name.toLowerCase());
-  b.task = match ? match.name : name || null;
-  b.task_id = match ? match.id : null;
-  b.task_source = name ? "user" : null;
-  state.last = { list_id: b.list_id, task_id: b.task_id, task: b.task };
   changed();
 }
 
-$("ed-task").addEventListener("input", (e) => setTask(block(state.selected), e.target.value.trim()));
+makePicker($("ed-project"), $("ed-project-list"),
+  (q) => [
+    { value: "", label: "— let AI pick —" },
+    ...state.projects.map((p) => ({ value: p.list_id, label: p.name, tag: p.key ? "" : "history" })),
+  ].filter((o) => !q || o.label.toLowerCase().includes(q))
+    .concat([{ value: "__other", label: "Other list: paste ID or link…" }]),
+  async (o) => {
+    const b = block(state.selected);
+    if (!b) return;
+    let ref = o.free ?? null;
+    if (o.value === "__other") ref = prompt("ClickUp list ID or link:");
+    if (ref === null) return setProject(b, o.value || null);
+    if (!ref) return setProject(b, null);
+    try {
+      const l = await api("GET", `/api/resolve?kind=list&ref=${encodeURIComponent(ref)}`);
+      addProject(l.list_id, l.name);
+      setProject(b, l.list_id);
+    } catch (err) {
+      status(`no ClickUp list found for "${ref}"`);
+      render();
+    }
+  });
 
-// a pasted ClickUp task id or link is resolved once editing is done
-$("ed-task").addEventListener("change", async (e) => {
-  const b = block(state.selected);
-  const ref = e.target.value.trim();
-  const looksLikeId = /clickup\.com\/t\//.test(ref) || (/^#?[a-z0-9]{6,12}$/.test(ref) && /\d/.test(ref));
-  if (!looksLikeId || b.task_id) return;
-  try {
-    const t = await api("GET", `/api/resolve?kind=task&ref=${encodeURIComponent(ref)}`);
-    addProject(t.list_id, t.list_name);
-    b.list_id = t.list_id;
-    b.task_id = t.id;
-    b.task = t.name;
-    b.task_source = "user";
-    e.target.value = t.name;
+makePicker($("ed-task"), $("ed-task-list"),
+  async (q) => {
+    const b = block(state.selected);
+    const ts = b ? await tasksFor(b.list_id) : [];
+    return ts.filter((t) => !q || t.name.toLowerCase().includes(q))
+      .map((t) => ({ value: t.id, label: t.name, tag: t.recent ? "recent" : "" }));
+  },
+  async (o) => {
+    const b = block(state.selected);
+    if (!b) return;
+    if (!("free" in o)) {
+      Object.assign(b, { task_id: o.value, task: o.label, task_source: "user" });
+    } else if (!o.free) {
+      Object.assign(b, { task_id: null, task: null, task_source: null }); // AI picks
+    } else {
+      const ref = o.free;
+      const match = (await tasksFor(b.list_id)).find((t) => t.name.trim().toLowerCase() === ref.toLowerCase());
+      const looksLikeId = /clickup\.com\/t\//.test(ref) || (/^#?[a-z0-9]{6,12}$/.test(ref) && /\d/.test(ref));
+      let resolved = null;
+      if (!match && looksLikeId) {
+        try {
+          resolved = await api("GET", `/api/resolve?kind=task&ref=${encodeURIComponent(ref)}`);
+        } catch {
+          // not a task id after all: keep it as the name of a new task
+        }
+      }
+      if (resolved) {
+        addProject(resolved.list_id, resolved.list_name);
+        Object.assign(b, { list_id: resolved.list_id, task_id: resolved.id, task: resolved.name });
+      } else {
+        Object.assign(b, { task_id: match?.id ?? null, task: match?.name ?? ref });
+      }
+      b.task_source = "user";
+    }
     state.last = { list_id: b.list_id, task_id: b.task_id, task: b.task };
     changed();
-  } catch {
-    // not a task id after all: keep it as the name of a new task
-  }
-});
+  });
 
 $("ed-ai").addEventListener("click", () => {
   const b = block(state.selected);

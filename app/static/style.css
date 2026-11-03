@@ -38,8 +38,10 @@ body {
 
 header {
   display: flex;
+  flex-wrap: nowrap;
+  white-space: nowrap;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
   padding: 8px 16px;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
@@ -49,9 +51,10 @@ h1 { font-size: 18px; margin: 0; }
 h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; }
 
 .nav { display: flex; align-items: center; gap: 6px; }
-#week-label { min-width: 170px; text-align: center; font-weight: 600; }
-#status { color: var(--muted); font-size: 12px; }
-.actions { margin-left: auto; display: flex; gap: 8px; }
+#week-label { text-align: center; font-weight: 600; }
+/* status takes the leftover width so changing messages never move the layout */
+#status { color: var(--muted); font-size: 12px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.actions { display: flex; gap: 6px; flex-shrink: 0; }
 
 button {
   font: inherit;
@@ -104,6 +107,29 @@ select, input {
 #ed-time { font-weight: 600; }
 #ed-evidence { margin: 8px 0; }
 .row { display: flex; gap: 6px; flex-wrap: wrap; }
+
+/* in-page pickers (native select/datalist popups misbehave in embedded browsers) */
+.field { position: relative; margin-bottom: 4px; }
+.picker {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  right: 0;
+  top: 100%;
+  margin: 2px 0 0;
+  padding: 4px 0;
+  list-style: none;
+  max-height: 260px;
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, .25);
+}
+.picker li { padding: 4px 8px; cursor: pointer; font-size: 13px; display: flex; justify-content: space-between; gap: 8px; }
+.picker li.active { background: var(--accent); color: #fff; }
+.picker li .tag { color: var(--muted); font-size: 11px; }
+.picker li.active .tag { color: inherit; opacity: .8; }
 
 table { width: 100%; border-collapse: collapse; margin-bottom: 10px; font-size: 13px; }
 td { padding: 2px 0; }
