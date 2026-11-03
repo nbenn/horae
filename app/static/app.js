@@ -759,9 +759,18 @@ $("submit").addEventListener("click", async () => {
   if (!ok) return;
   clearTimeout(saveTimer);
   await save();
-  await busy(`Submitting ${todo.length} entries to ClickUp…`, async () => {
+  const monday = state.monday;
+  await busy(`Submitting 0/${todo.length} entries to ClickUp…`, async () => {
     try {
-      const res = await api("POST", `/api/submit?monday=${state.monday}`);
+      // the server submits in the background; poll its progress
+      let job = await api("POST", `/api/submit?monday=${monday}`);
+      while (job.state === "running") {
+        if (job.total != null) $("busy-text").textContent = `Submitting ${job.done}/${job.total} entries to ClickUp…`;
+        await new Promise((r) => setTimeout(r, 400));
+        job = await api("GET", `/api/submit?monday=${monday}`);
+      }
+      if (job.state === "error") throw new Error(job.error);
+      const res = job.result;
       state.draft = res.draft;
       render();
       const msg = `Submitted ${res.created} entries${res.new_tasks ? ` and created ${res.new_tasks} task(s)` : ""}. Week locked.`;

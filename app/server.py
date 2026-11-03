@@ -304,7 +304,36 @@ def record_feedback(d):
                        final=d["blocks"]), f, indent=1)
 
 
-def submit(monday):
+SUBMITS = {}  # monday (ISO) -> progress of the running or last submission
+
+
+def start_submit(monday):
+    """Submit in a background thread so the UI can poll progress."""
+    key = monday.isoformat()
+    job = SUBMITS.get(key)
+    if job and job["state"] == "running":
+        return job
+    job = SUBMITS[key] = dict(state="running", done=0, total=None, error=None, result=None)
+
+    def progress(done, total):
+        job.update(done=done, total=total)
+
+    def run():
+        try:
+            job["result"] = submit(monday, progress)
+            job["state"] = "done"
+        except Exception as e:
+            job.update(state="error", error=str(e))
+
+    threading.Thread(target=run, daemon=True).start()
+    return job
+
+
+def submit_status(monday):
+    return SUBMITS.get(monday.isoformat()) or dict(state="idle")
+
+
+def submit(monday, progress=lambda done, total: None):
     with LOCK:
         d = read_draft(monday)
         todo = [b for b in d["blocks"] if not b.get("clickup_id")]
@@ -320,6 +349,7 @@ def submit(monday):
         if any(b[0] < a[1] for a, b in zip(spans, spans[1:])):
             raise RuntimeError("some entries overlap; fix them before submitting")
         created, new_tasks = 0, {}
+        progress(0, len(todo))
         try:
             for b in sorted(todo, key=lambda b: b["start"]):
                 if not b.get("task_id"):
@@ -336,6 +366,7 @@ def submit(monday):
                     assignee=int(USER)))
                 b["clickup_id"] = str(res["data"]["id"])
                 created += 1
+                progress(created, len(todo))
             # signed off: the whole week is locked (a day can be unlocked
             # again to add something and submit once more)
             d["locked_days"] = [(monday + timedelta(days=i)).isoformat() for i in range(7)]
@@ -398,7 +429,9 @@ class Handler(SimpleHTTPRequestHandler):
         if method == "GET" and p == "/api/resolve":
             return resolve(q["kind"], q["ref"])
         if method == "POST" and p == "/api/submit":
-            return submit(monday)
+            return start_submit(monday)
+        if method == "GET" and p == "/api/submit":
+            return submit_status(monday)
         return None
 
     def handle_api(self, method):
