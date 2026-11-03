@@ -81,6 +81,61 @@ function status(msg) {
   $("status").title = msg;
 }
 
+// --- dialogs, busy state, toasts ------------------------------------------
+// (native confirm/alert/prompt don't show in embedded browsers and silently
+// return "cancel" there)
+
+// Resolves to true (or the input's text when `input` is given) on OK, null
+// on cancel. Without `cancel` it is a plain notice.
+function dialog({ title, body = "", input = null, ok = "OK", cancel = "Cancel" }) {
+  return new Promise((resolve) => {
+    $("modal-title").textContent = title;
+    $("modal-body").textContent = body;
+    const inp = $("modal-input");
+    inp.hidden = input === null;
+    inp.value = "";
+    inp.placeholder = input || "";
+    $("modal-ok").textContent = ok;
+    $("modal-cancel").hidden = !cancel;
+    $("modal-cancel").textContent = cancel || "";
+    $("modal").hidden = false;
+    (input === null ? $("modal-ok") : inp).focus();
+    const done = (value) => {
+      $("modal").hidden = true;
+      $("modal-ok").onclick = $("modal-cancel").onclick = inp.onkeydown = document.onkeydown = null;
+      resolve(value);
+    };
+    $("modal-ok").onclick = () => done(input === null ? true : inp.value.trim());
+    $("modal-cancel").onclick = () => done(null);
+    document.onkeydown = (e) => {
+      if (e.key === "Escape") done(null);
+      if (e.key === "Enter") { e.preventDefault(); $("modal-ok").click(); }
+    };
+  });
+}
+
+function toast(msg, kind = "info") {
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  el.title = "click to dismiss";
+  el.onclick = () => el.remove();
+  $("toasts").append(el);
+  if (kind !== "error") setTimeout(() => el.remove(), 6000); // errors stay until clicked
+}
+
+// run `fn` behind a busy overlay that blocks the page
+async function busy(msg, fn) {
+  $("busy-text").textContent = msg;
+  $("busy").hidden = false;
+  status(msg);
+  try {
+    return await fn();
+  } finally {
+    $("busy").hidden = true;
+  }
+}
+
 async function tasksFor(listId) {
   if (!listId) return [];
   if (!state.tasks[listId]) state.tasks[listId] = await api("GET", `/api/tasks?list=${listId}`);
@@ -356,7 +411,7 @@ function makePicker(input, list, options, pick) {
     list.children[i]?.scrollIntoView({ block: "nearest" });
   }
 
-  function confirm(o) {
+  function choose(o) {
     close();
     input.blur();
     pick(o);
@@ -370,9 +425,9 @@ function makePicker(input, list, options, pick) {
     else if (e.key === "Enter") {
       e.preventDefault();
       if (typed && (active < 0 || !items[active].label.toLowerCase().includes(input.value.trim().toLowerCase())))
-        confirm({ free: input.value.trim() });
-      else if (active >= 0) confirm(items[active]);
-      else confirm({ free: input.value.trim() });
+        choose({ free: input.value.trim() });
+      else if (active >= 0) choose(items[active]);
+      else choose({ free: input.value.trim() });
     } else if (e.key === "Escape") { close(); input.blur(); render(); }
   });
   // mousedown instead of click so the input's blur doesn't close the list first
@@ -380,7 +435,7 @@ function makePicker(input, list, options, pick) {
     const li = e.target.closest("li");
     if (!li) return;
     e.preventDefault();
-    confirm(items[+li.dataset.i]);
+    choose(items[+li.dataset.i]);
   });
   input.addEventListener("blur", () => {
     if (list.hidden) return;
@@ -506,7 +561,10 @@ makePicker($("ed-project"), $("ed-project-list"),
     const b = block(state.selected);
     if (!b) return;
     let ref = o.free ?? null;
-    if (o.value === "__other") ref = prompt("ClickUp list ID or link:");
+    if (o.value === "__other") {
+      ref = await dialog({ title: "Other ClickUp list", body: "Paste the list's ID or a link to it.", input: "e.g. 901234567890", ok: "Use list" });
+      if (!ref) return render(); // cancelled: keep the current project
+    }
     if (ref === null) return setProject(b, o.value || null);
     if (!ref) return setProject(b, null);
     try {
@@ -636,80 +694,87 @@ $("prev").addEventListener("click", () => load(addDays(state.monday, -7)));
 $("next").addEventListener("click", () => load(addDays(state.monday, 7)));
 $("today").addEventListener("click", () => load(mondayOf(new Date())));
 
-$("regenerate").addEventListener("click", async () => {
-  if (!confirm("Discard your edits for this week and rebuild the suggestions from the raw data?")) return;
-  try {
-    state.draft = await api("POST", `/api/regenerate?monday=${state.monday}`);
-    state.selected = null;
-    render();
-    status("regenerated");
-  } catch (e) {
-    status(`failed: ${e.message}`);
-  }
-});
-
-async function serverPass(path, busy, done) {
+// a server action behind the busy overlay, ending in a toast either way
+async function serverPass(path, busyMsg, done) {
   clearTimeout(saveTimer);
   await save();
-  const buttons = ["tidy", "ai-gaps", "ai-all", "regenerate", "submit"].map($);
-  buttons.forEach((b) => (b.disabled = true));
-  status(busy);
-  try {
-    const res = await api("POST", `${path}?monday=${state.monday}`);
-    state.draft = res.draft || res;
-    if (state.selected && !block(state.selected)) state.selected = null;
-    render();
-    status(done(res));
-  } catch (e) {
-    status(`failed: ${e.message}`);
-  } finally {
-    buttons.forEach((b) => (b.disabled = false));
-  }
+  await busy(busyMsg, async () => {
+    try {
+      const res = await api("POST", `${path}?monday=${state.monday}`);
+      state.draft = res.draft || res;
+      if (state.selected && !block(state.selected)) state.selected = null;
+      render();
+      const msg = done(res);
+      status(msg);
+      toast(msg, "ok");
+    } catch (e) {
+      status(`failed: ${e.message}`);
+      toast(`Failed: ${e.message}`, "error");
+    }
+  });
 }
 
+$("regenerate").addEventListener("click", async () => {
+  const ok = await dialog({
+    title: "Regenerate this week?",
+    body: "Rebuilds the suggestions from the raw data and discards your edits on all unlocked days. Locked days and submitted entries stay as they are.",
+    ok: "Regenerate",
+  });
+  if (ok) serverPass("/api/regenerate", "rebuilding the week…", () => "week regenerated");
+});
+
 $("tidy").addEventListener("click", () =>
-  serverPass("/api/tidy", "tidying…", () => "merged touching blocks on the same task, split blocks over 5h"));
+  serverPass("/api/tidy", "tidying…", () => "Merged touching blocks on the same task, split blocks over 5h"));
 
 for (const [id, scope] of [["ai-gaps", "gaps"], ["ai-all", "all"]]) {
   $(id).addEventListener("click", () => {
     const gaps = state.draft.blocks.filter((b) => !frozen(b) && (!b.list_id || !(b.task_id || b.task))).length;
-    if (scope === "gaps" && !gaps) return status("no blocks without project or task");
+    if (scope === "gaps" && !gaps) return toast("No blocks without project or task.");
     serverPass(`/api/ai/${scope}`,
-      scope === "gaps" ? `asking the model about ${gaps} block(s)…` : "asking the model for tasks… (takes a few minutes)",
+      scope === "gaps" ? `Asking the model about ${gaps} block(s)…` : "Asking the model for tasks… (takes a few minutes)",
       (res) => `AI assigned ${res.assigned} block(s); blocks you set by hand were kept`);
   });
 }
 
 $("submit").addEventListener("click", async () => {
   const todo = state.draft.blocks.filter((b) => !b.clickup_id);
-  if (!todo.length) return alert("Nothing to submit.");
+  const stop = (body) => dialog({ title: "Can't submit yet", body, cancel: null });
+  if (!todo.length) return stop("Everything in this week is already in ClickUp.");
   const bad = todo.filter((b) => !b.list_id || !(b.task_id || b.task));
-  if (bad.length) return alert(`${bad.length} block(s) still need a project and task.`);
+  if (bad.length) return stop(`${bad.length} block(s) still need a project and task.`);
   const clashes = overlapping().filter((b) => !b.clickup_id);
-  if (clashes.length) return alert(`${clashes.length} block(s) overlap another entry. Fix them (or press Tidy) before submitting.`);
+  if (clashes.length) return stop(`${clashes.length} block(s) overlap another entry. Fix them (or press Tidy) first.`);
   const byProject = new Map();
   for (const b of todo) byProject.set(b.list_id, (byProject.get(b.list_id) || 0) + hours(b));
   const newTasks = new Set(todo.filter((b) => !b.task_id).map((b) => `${project(b.list_id)?.name}: ${b.task}`));
   const lines = [...byProject.entries()].map(([l, h]) => `  ${project(l)?.name || l}: ${fmtH(h)}`);
-  const msg = `Create ${todo.length} time entries in ClickUp for ${state.monday} – ${addDays(state.monday, 6)}?\n\n` +
-    lines.join("\n") +
-    (newTasks.size ? `\n\nNew tasks to create:\n  ${[...newTasks].join("\n  ")}` : "") +
-    "\n\nAll days of the week will be locked afterwards.";
-  if (!confirm(msg)) return;
+  const ok = await dialog({
+    title: `Submit W${String(isoWeek(state.monday)).padStart(2, "0")} to ClickUp?`,
+    body: `${todo.length} time entries, ${state.monday} – ${addDays(state.monday, 6)}:\n\n` +
+      lines.join("\n") +
+      (newTasks.size ? `\n\nNew tasks to create:\n  ${[...newTasks].join("\n  ")}` : "") +
+      "\n\nAll days of the week will be locked afterwards.",
+    ok: "Submit",
+  });
+  if (!ok) return;
   clearTimeout(saveTimer);
   await save();
-  status("submitting…");
-  try {
-    const res = await api("POST", `/api/submit?monday=${state.monday}`);
-    state.draft = res.draft;
-    render();
-    status(`submitted ${res.created} entries, created ${res.new_tasks} task(s)`);
-    load(state.monday);
-  } catch (e) {
-    status(`submit failed: ${e.message}`);
-    state.draft = await api("GET", `/api/week?monday=${state.monday}`);
-    render();
-  }
+  await busy(`Submitting ${todo.length} entries to ClickUp…`, async () => {
+    try {
+      const res = await api("POST", `/api/submit?monday=${state.monday}`);
+      state.draft = res.draft;
+      render();
+      const msg = `Submitted ${res.created} entries${res.new_tasks ? ` and created ${res.new_tasks} task(s)` : ""}. Week locked.`;
+      status(msg);
+      toast(msg, "ok");
+      load(state.monday);
+    } catch (e) {
+      status(`submit failed: ${e.message}`);
+      toast(`Submit failed: ${e.message}\nEntries created before the error are kept and marked submitted.`, "error");
+      state.draft = await api("GET", `/api/week?monday=${state.monday}`);
+      render();
+    }
+  });
 });
 
 (async function init() {

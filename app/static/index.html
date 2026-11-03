@@ -80,6 +80,23 @@
         Shaded: recorded activity.</p>
     </aside>
   </main>
+  <!-- dialogs, busy overlay and toasts are drawn in the page: native
+       confirm/alert/prompt don't show up in embedded browsers -->
+  <div id="modal" class="overlay" hidden>
+    <div class="dialog" role="dialog" aria-modal="true">
+      <h3 id="modal-title"></h3>
+      <div id="modal-body"></div>
+      <input id="modal-input" autocomplete="off" hidden>
+      <div class="row end">
+        <button id="modal-cancel">Cancel</button>
+        <button id="modal-ok" class="primary">OK</button>
+      </div>
+    </div>
+  </div>
+  <div id="busy" class="overlay" hidden>
+    <div class="dialog busy"><div class="spinner"></div><span id="busy-text"></span></div>
+  </div>
+  <div id="toasts"></div>
   <script src="app.js"></script>
 </body>
 </html>
