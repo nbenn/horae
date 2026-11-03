@@ -14,6 +14,7 @@ CLI: python -m horae suggest MONDAY  (writes data/suggestions/<monday>.json)
 
 import json
 import os
+import re
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 
@@ -26,7 +27,8 @@ BIN = timedelta(minutes=5)
 FILL_GAP = timedelta(minutes=15)   # gaps up to this count as active
 SPAN_GAP = timedelta(minutes=30)   # active bins closer than this form one span
 DESK_GAP = timedelta(minutes=10)   # away periods up to this don't end a desk session
-OOO_WORDS = ("vacation", "ooo", "out of office", "sick", "holiday", "off")
+# whole words only: "day off" is a day off, "worked offline" is not
+OOO = re.compile(r"\b(vacation|ooo|out of office|sick|holidays?|off)\b", re.I)
 
 
 # --- history --------------------------------------------------------------
@@ -55,7 +57,7 @@ def recent_tasks(hist, before, days=120):
             k = (h["list_id"], h["task_id"], h["task"])
             last[k] = max(last.get(k, h["start"]), h["start"])
     out = defaultdict(list)
-    for (lst, tid, name), t in sorted(last.items(), key=lambda x: -x[1].timestamp()):
+    for (lst, tid, name), _ in sorted(last.items(), key=lambda x: -x[1].timestamp()):
         out[lst].append((tid, name))
     return out
 
@@ -110,10 +112,11 @@ def spans(times, gap):
 def desk_bins(bins, desk, flags):
     """Restrict work time to desk sessions where there is desktop data.
 
-    Within the span the watcher covered, a desk session counts as work if it has activity evidence (agent prompts,
-    GitHub) within SPAN_GAP; all of it is then work, each bin attributed like
-    the nearest evidence bin. Evidence outside desk sessions (agents running
-    on their own) is dropped, sessions without evidence are flagged."""
+    Within the span the watcher covered, a desk session counts as work if it
+    has activity evidence (agent prompts, GitHub) within SPAN_GAP; all of it
+    is then work, each bin attributed like the nearest evidence bin. Evidence
+    outside desk sessions (agents running on their own) is dropped, sessions
+    without evidence are flagged."""
     if not desk:
         return bins
     ev = sorted(bins)
@@ -181,13 +184,13 @@ def absorb_short(blocks, min_h=1.0):
 def ooo_days(cal, notes, days):
     off = {}
     for ev in cal:
-        if ev["all_day"] and any(w in ev["summary"].lower() for w in OOO_WORDS):
+        if ev["all_day"] and OOO.search(ev["summary"]):
             d = ev["start"].date()
             while d < ev["end"].date():
                 off[d] = ev["summary"]
                 d += timedelta(days=1)
     for n in notes:
-        if not n["time"] and any(w in n["text"].lower() for w in OOO_WORDS):
+        if not n["time"] and OOO.search(n["text"]):
             d = n["start"]
             while d <= n["end"]:
                 off[d] = n["text"]
@@ -399,6 +402,3 @@ def print_table(out, projects):
     for pid, h in week.most_common():
         print(f"  {projects.p.get(pid, {}).get('name', '?'):24} {h:5.1f}h")
 
-
-if __name__ == "__main__":
-    main(*sys.argv[1:])
