@@ -1,0 +1,27 @@
+# Copy to config/projects.toml and adapt (git-ignored).
+#
+# Mapping of activity signals to billing projects (lists in the billing
+# backend). Matching is per project first; picking a task within the project
+# is secondary. Patterns are shell-style globs (fnmatch), matched
+# case-insensitively:
+#   repos       GitHub "owner/name", and repo names from agent working dirs
+#   workspaces  agent workspaces (transcript file prefix) defaulting to this project
+#   calendar    event titles
+#
+# `confirmed = false` marks mappings inferred from past time entries that you
+# haven't confirmed yet.
+
+[projects.acme]
+name = "ACME"
+list = "900000000001"
+confirmed = true
+repos = ["acme-corp/*", "me/acme-tools"]
+workspaces = ["dev"]
+calendar = ["ACME *", "*weekly sync*"]
+task_hint = "Meetings"  # task for meetings without booking history
+
+[projects.internal]
+name = "Internal"
+list = "900000000002"
+confirmed = false
+calendar = ["Team *"]

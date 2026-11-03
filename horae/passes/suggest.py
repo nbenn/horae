@@ -1,199 +1,35 @@
-"""Suggest time blocks for one week from the collected raw data.
+"""The deterministic suggestion pass: a week of time blocks from the raw
+signals of all configured sources.
 
-Reads everything under data/raw/, config/projects.toml and data/notes.md and
-writes data/suggestions/<monday>.json. Also prints the suggestion as a table.
+It decides when you worked, how long each day was and which project each
+block belongs to: working time from evidence (gaps <= 30m), restricted to desk
+sessions where a presence source covers the day; meetings from the calendar,
+with actual times from call records, snapped to the half-hour grid and mapped
+via past bookings of the same title. Picking tasks is heuristic (repo name vs.
+recently used task names) and refined by the AI step.
 
-This is the deterministic first pass: it decides when you worked, how long each
-day was and which project each block belongs to. Picking tasks is heuristic
-(repo name vs. recently used task names, past bookings of the same calendar
-event) and meant to be refined by an AI step later.
-
-Usage: python3 suggest.py MONDAY  (YYYY-MM-DD)
+CLI: python -m horae suggest MONDAY  (writes data/suggestions/<monday>.json)
 """
 
-import csv
-import glob
-import gzip
+
 import json
-import math
 import os
-import re
-import sys
-import tomllib
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
-from fnmatch import fnmatch
-from zoneinfo import ZoneInfo
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "collectors"))
-import activitywatch  # noqa: E402
+from .. import backends, sources
+from ..blocks import (MAX_BLOCK, SLOT, TZ, hours, resolve_overlaps, round_slot, snap,
+                      split_block, subtract)
+from ..config import Projects, data_dir
 
-TZ = ZoneInfo("Europe/Zurich")
 BIN = timedelta(minutes=5)
 FILL_GAP = timedelta(minutes=15)   # gaps up to this count as active
 SPAN_GAP = timedelta(minutes=30)   # active bins closer than this form one span
-SLOT = timedelta(minutes=30)
 DESK_GAP = timedelta(minutes=10)   # away periods up to this don't end a desk session
-MAX_BLOCK = 2.5                    # hours
 OOO_WORDS = ("vacation", "ooo", "out of office", "sick", "holiday", "off")
 
 
-def parse_ts(s):
-    return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(TZ)
-
-
-def read_jsonl(pattern):
-    for f in sorted(glob.glob(pattern)):
-        for line in gzip.open(f, "rt"):
-            yield f, json.loads(line)
-
-
-def hours(td):
-    return td.total_seconds() / 3600
-
-
-def round_slot(t):
-    base = t.replace(minute=0, second=0, microsecond=0)
-    return base + SLOT * round((t - base) / SLOT)
-
-
-# --- projects -------------------------------------------------------------
-
-class Projects:
-    def __init__(self, path):
-        with open(path, "rb") as f:
-            self.p = tomllib.load(f)["projects"]
-
-    def _match(self, key, value):
-        value = value.lower()
-        for pid, p in self.p.items():
-            for pat in p.get(key, []):
-                pat = pat.lower()
-                if fnmatch(value, pat):
-                    return pid
-                # bare repo names (from Claude cwds) against owner/name patterns
-                if (key == "repos" and "/" not in value and "/" in pat
-                        and pat.split("/")[-1] != "*"
-                        and fnmatch(value, pat.split("/")[-1])):
-                    return pid
-        return None
-
-    def repo(self, repo):
-        return self._match("repos", repo) if repo else None
-
-    def workspace(self, ws):
-        return self._match("coder_workspaces", ws)
-
-    def calendar(self, title):
-        return self._match("calendar", title)
-
-    def list_id(self, pid):
-        return self.p[pid]["clickup_list"] if pid in self.p else None
-
-    def by_list(self, list_id):
-        return next((k for k, v in self.p.items()
-                     if v["clickup_list"] == list_id), None)
-
-
-# --- inputs ---------------------------------------------------------------
-
-def claude_events(projects):
-    seen, evs = set(), []
-    for f, e in read_jsonl("data/raw/claude/*.jsonl.gz"):
-        if not e.get("timestamp") or e["type"] not in ("user", "assistant"):
-            continue
-        key = (e.get("sessionId"), e["timestamp"], e["type"])
-        if key in seen:
-            continue
-        seen.add(key)
-        ws = os.path.basename(f).split("-")[0]
-        evs.append(dict(t=parse_ts(e["timestamp"]), cwd=e.get("cwd"),
-                        session=e.get("sessionId"), ws=ws,
-                        human=e["type"] == "user" and bool(e.get("text"))
-                        and not e.get("isSidechain"),
-                        text=e.get("text")))
-    # repo from cwd; sessions started in the projects root borrow the dominant
-    # repo of the session
-    for e in evs:
-        e["repo"] = claude_repo(e["cwd"])
-    by_session = defaultdict(Counter)
-    for e in evs:
-        if e["repo"]:
-            by_session[e["session"]][e["repo"]] += 1
-    for e in evs:
-        if not e["repo"] and by_session[e["session"]]:
-            e["repo"] = by_session[e["session"]].most_common(1)[0][0]
-        e["project"] = projects.repo(e["repo"]) or projects.workspace(e["ws"])
-    return evs
-
-
-def claude_repo(cwd):
-    if not cwd:
-        return None
-    p = re.sub(r"^/home/coder/projects/?", "", cwd)
-    m = re.match(r"\.tasks/[^/]+/worktrees/([^/]+)", p)
-    if m:
-        return re.sub(r"-(trial|merge)$", "", m.group(1))
-    if not p or p.startswith("."):
-        return None
-    return p.split("/")[0]
-
-
-def github_events(projects):
-    seen, evs = set(), []
-    for _, e in read_jsonl("data/raw/github/*.jsonl.gz"):
-        key = (e["kind"], e["url"], e["ts"], e.get("sha"))
-        if key in seen:
-            continue
-        seen.add(key)
-        evs.append(dict(t=parse_ts(e["ts"]), repo=e["repo"].split("/")[-1],
-                        project=projects.repo(e["repo"]), kind=e["kind"],
-                        title=e.get("title"), number=e.get("number")))
-    return evs
-
-
-def calendar_events():
-    seen, evs = set(), []
-    for _, e in read_jsonl("data/raw/gcal/*.jsonl.gz"):
-        key = (e["start"], e["summary"])
-        if key in seen:
-            continue
-        seen.add(key)
-        evs.append(dict(e, start=datetime.fromisoformat(e["start"]),
-                        end=datetime.fromisoformat(e["end"])))
-    return evs
-
-
-def read_notes(path="data/notes.md"):
-    notes = []
-    rx = re.compile(r"^- (\d{4}-\d{2}-\d{2})(?:\.\.(\d{4}-\d{2}-\d{2}))?"
-                    r"(?: (\d{1,2}:\d{2})(?:-(\d{1,2}:\d{2}))?)?: (.*)$")
-    in_notes = False
-    for line in open(path):
-        if line.startswith("## Notes"):
-            in_notes = True
-        m = rx.match(line.strip()) if in_notes else None
-        if m:
-            a = date.fromisoformat(m.group(1))
-            b = date.fromisoformat(m.group(2)) if m.group(2) else a
-            notes.append(dict(start=a, end=b, time=m.group(3), text=m.group(5)))
-    return notes
-
-
 # --- history --------------------------------------------------------------
-
-def clickup_history():
-    out = []
-    for e in json.load(open("data/raw/clickup/entries.json")):
-        s = datetime.fromtimestamp(int(e["start"]) / 1000, TZ)
-        loc = e.get("task_location") or {}
-        t = e.get("task") or {}
-        out.append(dict(start=s, end=s + timedelta(
-            milliseconds=int(e["duration"])), task_id=t.get("id"),
-            task=t.get("name"), list_id=loc.get("list_id"),
-            list_name=loc.get("list_name")))
-    return out
-
 
 def meeting_history(cal, hist):
     """Most common booking (list, task) overlapping past occurrences of each
@@ -271,23 +107,6 @@ def spans(times, gap):
     return out
 
 
-def desk_sessions(day):
-    """Desk sessions of `day` from ActivityWatch's AFK stream: times the
-    desktop was in use, joined across short breaks, and the time span the
-    watcher covered that day. None when there is no data for the day (watcher
-    not running, or ActivityWatch not installed)."""
-    lo = datetime.combine(day, datetime.min.time(), TZ)
-    try:
-        cov = activitywatch.coverage(lo, lo + timedelta(days=1))
-        if not cov:
-            return None
-        act = activitywatch.active(lo, lo + timedelta(days=1), DESK_GAP)
-    except Exception:
-        return None
-    loc = lambda iv: [(s.astimezone(TZ), e.astimezone(TZ)) for s, e in iv]
-    return dict(sessions=loc(act), covered=loc([cov])[0])
-
-
 def desk_bins(bins, desk, flags):
     """Restrict work time to desk sessions where there is desktop data.
 
@@ -312,84 +131,6 @@ def desk_bins(bins, desk, flags):
         while t < e:
             out[t] = bins.get(t) or bins[min(near, key=lambda x: abs(x - t))]
             t += BIN
-    return out
-
-
-def subtract(span, cuts):
-    segs = [span]
-    for a, b in cuts:
-        nxt = []
-        for s, e in segs:
-            if b <= s or a >= e:
-                nxt.append((s, e))
-                continue
-            if s < a:
-                nxt.append((s, a))
-            if b < e:
-                nxt.append((b, e))
-        segs = nxt
-    return segs
-
-
-def block_day(b):
-    """Local date a block belongs to (by its start)."""
-    s = b["start"]
-    s = s if isinstance(s, datetime) else datetime.fromisoformat(s.replace("Z", "+00:00"))
-    return s.astimezone(TZ).date().isoformat()
-
-
-def resolve_overlaps(blocks, flags=None, locked=()):
-    """Enforce that no two blocks overlap. Higher priority blocks keep their
-    time: submitted entries and blocks on `locked` days (ISO dates), then
-    meetings, then work; among equals the
-    earlier, then the longer one wins. Lower priority blocks are trimmed
-    around them (or split, if one sits in the middle); pieces shorter than 30
-    minutes are dropped, except for meetings. Works on datetimes or ISO
-    strings and keeps whichever it was given."""
-    def dt(x):
-        return x if isinstance(x, datetime) else datetime.fromisoformat(x.replace("Z", "+00:00"))
-
-    def back(x, like):
-        return x if isinstance(like, datetime) else x.isoformat()
-
-    def prio(b):
-        s, e = dt(b["start"]), dt(b["end"])
-        fixed = b.get("clickup_id") or block_day(b) in locked
-        return (-(2 if fixed else 1 if b.get("kind") == "meeting" else 0), s, -(e - s))
-
-    placed, out = [], []
-    for b in sorted(blocks, key=prio):
-        s, e = dt(b["start"]), dt(b["end"])
-        segs = subtract((s, e), sorted(placed))
-        min_len = timedelta(0) if b.get("kind") == "meeting" else SLOT
-        segs = [(a, z) for a, z in segs if z - a >= max(min_len, timedelta(minutes=1))]
-        if flags is not None and segs != [(s, e)]:
-            what = b.get("title") or b.get("task") or "block"
-            flags.append(f"{'dropped' if not segs else 'trimmed'} '{what}' at "
-                         f"{s.astimezone(TZ):%a %H:%M} to avoid an overlap")
-        if segs == [(s, e)]:  # untouched: keep the block exactly as it was
-            out.append(b)
-            placed.append((s, e))
-            continue
-        for i, (a, z) in enumerate(segs):
-            part = dict(b, start=back(a, b["start"]), end=back(z, b["end"]))
-            if i and "id" in b:
-                part["id"] = os.urandom(6).hex()
-            out.append(part)
-            placed.append((a, z))
-    return sorted(out, key=lambda b: dt(b["start"]))
-
-
-def split_block(s, e):
-    n_slots = round((e - s) / SLOT)
-    if n_slots <= 0:
-        return []
-    n = math.ceil(n_slots * 0.5 / MAX_BLOCK)
-    sizes = [n_slots // n + (i < n_slots % n) for i in range(n)]
-    out, t = [], s
-    for k in sizes:
-        out.append((t, t + k * SLOT))
-        t += k * SLOT
     return out
 
 
@@ -461,43 +202,6 @@ def cancelled(ev, notes):
                 and "cancel" in n["text"].lower()):
             return True
     return ev.get("status") == "cancelled"
-
-
-def zoom_meetings(min_minutes=5):
-    """Hosted Zoom meetings from the portal's usage export (Reports -> Usage
-    -> Export, saved to data/raw/zoom/*.csv). Times in the export are in the
-    profile's timezone (Europe/Zurich). Calls alone or shorter than
-    `min_minutes` are skipped."""
-    seen, out = set(), []
-    for f in sorted(glob.glob("data/raw/zoom/*.csv")):
-        with open(f, newline="", encoding="utf-8-sig") as fh:
-            for r in csv.DictReader(fh):
-                try:
-                    s = datetime.strptime(r["Start time"], "%m/%d/%Y %I:%M:%S %p").replace(tzinfo=TZ)
-                    e = datetime.strptime(r["End time"], "%m/%d/%Y %I:%M:%S %p").replace(tzinfo=TZ)
-                    n = int(r["Participants"])
-                except (KeyError, ValueError):
-                    continue
-                if n < 2 or e - s < timedelta(minutes=min_minutes) or s in seen:
-                    continue
-                seen.add(s)
-                out.append(dict(start=s, end=e, topic=r.get("Topic", ""), participants=n))
-    return out
-
-
-def snap(s, e):
-    """Meeting times to the nearest half hour, keeping at least one slot.
-    Exactly in between (:15, :45), the start moves earlier and the end later,
-    so a meeting is never cut short by rounding."""
-    def to_grid(t, up_on_tie):
-        base = t.replace(minute=0, second=0, microsecond=0)
-        mins = (t - base) / timedelta(minutes=1)
-        k, r = divmod(mins, 30)
-        up = r > 15 or (r == 15 and up_on_tie)
-        return base + SLOT * (k + up)
-
-    s, e = to_grid(s, False), to_grid(e, True)
-    return s, max(e, s + SLOT)
 
 
 def apply_zoom(day, blocks, zoom, flags):
@@ -619,22 +323,41 @@ def suggest_day(day, events, cal, notes, projects, mhist, tasks, off, zoom=(), d
                 if desk else None)
 
 
+def desk_sessions(srcs, day):
+    """Desk sessions of `day` from the first presence source with data: times
+    the desktop was in use, joined across short breaks, and the span the
+    source covered. None without data."""
+    lo = datetime.combine(day, datetime.min.time(), TZ)
+    for src in srcs:
+        p = src.presence(lo, lo + timedelta(days=1), DESK_GAP)
+        if p:
+            loc = lambda iv: [(s.astimezone(TZ), e.astimezone(TZ)) for s, e in iv]
+            return dict(sessions=loc(p["sessions"]), covered=loc([p["covered"]])[0])
+    return None
+
+
+def gather(srcs, projects):
+    """All sources' signals: evidence, meetings, notes, calls."""
+    return ([e for s in srcs for e in s.evidence(projects)],
+            [m for s in srcs for m in s.meetings()],
+            [n for s in srcs for n in s.notes()],
+            [c for s in srcs for c in s.calls()])
+
+
 def build(monday):
     """Suggested days for the week starting at `monday` (a date)."""
     days = [monday + timedelta(days=i) for i in range(7)]
-    projects = Projects("config/projects.toml")
-    events = claude_events(projects) + github_events(projects)
-    cal = calendar_events()
-    notes = read_notes()
-    hist = clickup_history()
+    projects = Projects()
+    srcs = sources.load()
+    events, cal, notes, zoom = gather(srcs, projects)
+    hist = backends.load().history()
     start = datetime.combine(monday, datetime.min.time(), TZ)
     mhist = meeting_history([c for c in cal if c["start"] < start],
                             [h for h in hist if h["start"] < start])
     tasks = recent_tasks(hist, start)
     off = ooo_days(cal, notes, days)
-    zoom = zoom_meetings()
     return [suggest_day(d, events, cal, notes, projects, mhist, tasks, off, zoom,
-                        desk_sessions(d))
+                        desk_sessions(srcs, d))
             for d in days]
 
 
@@ -645,11 +368,11 @@ def to_json(x):
 def main(monday):
     monday = date.fromisoformat(monday)
     out = build(monday)
-    os.makedirs("data/suggestions", exist_ok=True)
-    path = f"data/suggestions/{monday}.json"
+    path = data_dir("suggestions", f"{monday}.json")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
         json.dump(out, f, indent=1, default=to_json)
-    print_table(out, Projects("config/projects.toml"))
+    print_table(out, Projects())
     print(f"\nwritten to {path}")
 
 

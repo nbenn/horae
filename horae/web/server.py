@@ -1,0 +1,267 @@
+"""Local web app for reviewing weekly time sheets and submitting them to the
+billing backend.
+
+A week's draft is created from the suggestion pass the first time it is
+opened and then only changed by the UI (see horae.drafts).
+
+CLI: python -m horae serve [PORT]   (default 8790, binds to 127.0.0.1)
+"""
+
+import copy
+import json
+import os
+import sys
+import threading
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from .. import backends, drafts, sources
+from ..blocks import TZ, seconds
+from ..config import Projects, data_dir
+from ..drafts import LOCK
+from ..passes.suggest import to_json
+from ..passes.tidy import tidy as tidy_pass
+
+STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+
+
+def week_bounds(monday):
+    lo = datetime.combine(monday, datetime.min.time(), TZ)
+    return lo, lo + timedelta(days=7)
+
+
+# --- projects and tasks ---------------------------------------------------
+
+def projects():
+    """Configured projects first, then other lists booked in the last year."""
+    cfg = Projects().p
+    out = [dict(list_id=p["list"], name=p["name"], key=k) for k, p in cfg.items()]
+    known = {p["list_id"] for p in out}
+    cutoff = datetime.now(timezone.utc) - timedelta(days=365)
+    hours = Counter()
+    names = {}
+    for h in backends.load().history():
+        lst = h["list_id"]
+        if lst and lst not in known and h["start"] >= cutoff:
+            hours[lst] += (h["end"] - h["start"]).total_seconds()
+            names[lst] = h["list_name"]
+    out += [dict(list_id=k, name=names[k], key=None) for k, _ in hours.most_common()]
+    return out
+
+
+def existing_entries(monday):
+    return backends.load().existing(*week_bounds(monday))
+
+
+# --- desktop activity (stays local, never sent to an LLM) -------------------
+
+def presence_source():
+    return next((s for s in sources.load() if hasattr(s, "detail")), None)
+
+
+def desk(monday):
+    """Per day: desk sessions (breaks up to 5 minutes joined) and the span the
+    presence source covered."""
+    src = presence_source()
+    lo, _ = week_bounds(monday)
+    out = []
+    for i in range(7):
+        s = lo + timedelta(days=i)
+        p = src.presence(s, s + timedelta(days=1), timedelta(minutes=5)) if src else None
+        out.append(dict(date=s.date().isoformat(),
+                        covered=[t.isoformat() for t in p["covered"]] if p else None,
+                        sessions=[[a.isoformat(), b.isoformat()] for a, b in p["sessions"]]
+                        if p else []))
+    return out
+
+
+def desk_detail(start, end):
+    src = presence_source()
+    if not src:
+        return dict(active_seconds=0, apps=[])
+    return src.detail(datetime.fromisoformat(start), datetime.fromisoformat(end))
+
+
+# --- passes -------------------------------------------------------------------
+
+def ai_tasks(monday, scope):
+    from ..ai import assign as ai  # needs pydantic (and anthropic for that backend)
+    with LOCK:
+        d = drafts.read(monday)
+    assignments, summary = ai.assign(d, scope)  # slow; don't hold the lock
+    with LOCK:
+        d = drafts.read(monday)
+        ai.apply(d, assignments)
+        if scope == "all" and summary:
+            d["ai_summary"] = summary
+            # the AI's version of the suggestion, before any later edits
+            d["suggested_ai"] = copy.deepcopy(d["blocks"])
+        drafts.save(monday, d)
+    return dict(draft=d, assigned=len(assignments), summary=summary)
+
+
+def tidy(monday):
+    with LOCK:
+        d = tidy_pass(drafts.read(monday))
+        drafts.save(monday, d)
+        return d
+
+
+# --- submission -----------------------------------------------------------------
+
+SUBMITS = {}  # monday (ISO) -> progress of the running or last submission
+
+
+def start_submit(monday):
+    """Submit in a background thread so the UI can poll progress."""
+    key = monday.isoformat()
+    job = SUBMITS.get(key)
+    if job and job["state"] == "running":
+        return job
+    job = SUBMITS[key] = dict(state="running", done=0, total=None, error=None, result=None)
+
+    def progress(done, total):
+        job.update(done=done, total=total)
+
+    def run():
+        try:
+            job["result"] = submit(monday, progress)
+            job["state"] = "done"
+        except Exception as e:
+            job.update(state="error", error=str(e))
+
+    threading.Thread(target=run, daemon=True).start()
+    return job
+
+
+def submit_status(monday):
+    return SUBMITS.get(monday.isoformat()) or dict(state="idle")
+
+
+def submit(monday, progress=lambda done, total: None):
+    backend = backends.load()
+    with LOCK:
+        d = drafts.read(monday)
+        todo = [b for b in d["blocks"] if not b.get("clickup_id")]
+        bad = [b for b in todo if not b.get("list_id") or not (b.get("task_id") or b.get("task"))]
+        if bad:
+            raise RuntimeError(f"{len(bad)} block(s) without project or task")
+        # never submit overlapping entries, also not against what's booked
+        mine = {b.get("clickup_id") for b in d["blocks"]}
+        spans = [(seconds(b["start"]), seconds(b["end"])) for b in d["blocks"]] + [
+            (seconds(e["start"]), seconds(e["end"])) for e in existing_entries(monday)
+            if e["id"] not in mine]
+        spans.sort()
+        if any(b[0] < a[1] for a, b in zip(spans, spans[1:])):
+            raise RuntimeError("some entries overlap; fix them before submitting")
+        created, new_tasks = 0, {}
+        progress(0, len(todo))
+        try:
+            for b in sorted(todo, key=lambda b: b["start"]):
+                if not b.get("task_id"):
+                    key = (b["list_id"], b["task"].strip().lower())
+                    if key not in new_tasks:
+                        new_tasks[key] = backend.create_task(b["list_id"], b["task"].strip())
+                    b["task_id"] = new_tasks[key]
+                b["clickup_id"] = backend.create_entry(b["start"], b["end"], b["task_id"])
+                created += 1
+                progress(created, len(todo))
+            # signed off: the whole week is locked (a day can be unlocked
+            # again to add something and submit once more)
+            d["locked_days"] = [(monday + timedelta(days=i)).isoformat() for i in range(7)]
+        finally:
+            # persist progress even if a request failed midway
+            if created:
+                d["submitted"] = datetime.now(timezone.utc).isoformat()
+                drafts.record_feedback(d)
+            drafts.save(monday, d)
+        return dict(created=created, new_tasks=len(new_tasks), draft=d)
+
+
+# --- HTTP -------------------------------------------------------------------------
+
+class Handler(SimpleHTTPRequestHandler):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, directory=STATIC, **kw)
+
+    def log_message(self, fmt, *args):
+        if "/api/" in str(args[0] if args else ""):
+            super().log_message(fmt, *args)
+
+    def send_json(self, obj, code=200):
+        body = json.dumps(obj, default=to_json).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n) or b"null")
+
+    def route(self, method):
+        url = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        monday = date.fromisoformat(q["monday"]) if "monday" in q else None
+        p = url.path
+        if method == "GET" and p == "/api/projects":
+            return projects()
+        if method == "GET" and p == "/api/tasks":
+            return backends.load().tasks(q["list"])
+        if method == "GET" and p == "/api/week":
+            return drafts.load(monday)
+        if method == "GET" and p == "/api/existing":
+            return existing_entries(monday)
+        if method == "GET" and p == "/api/desk":
+            return desk(monday)
+        if method == "GET" and p == "/api/desk/detail":
+            return desk_detail(q["start"], q["end"])
+        if method == "GET" and p == "/api/notes":
+            path = next((s.path() for s in sources.load() if hasattr(s, "path")),
+                        data_dir("notes.md"))
+            return dict(text=open(path).read() if os.path.exists(path) else "")
+        if method == "POST" and p == "/api/regenerate":
+            return drafts.load(monday, regenerate=True)
+        if method == "PUT" and p == "/api/week":
+            return drafts.update_blocks(monday, self.body()["blocks"])
+        if method == "POST" and p in ("/api/ai/gaps", "/api/ai/all"):
+            return ai_tasks(monday, p.rsplit("/", 1)[1])
+        if method == "POST" and p == "/api/lock":
+            return drafts.set_lock(monday, q["date"], q.get("locked") == "1")
+        if method == "POST" and p == "/api/tidy":
+            return tidy(monday)
+        if method == "GET" and p == "/api/resolve":
+            return backends.load().resolve(q["kind"], q["ref"])
+        if method == "POST" and p == "/api/submit":
+            return start_submit(monday)
+        if method == "GET" and p == "/api/submit":
+            return submit_status(monday)
+        return None
+
+    def handle_api(self, method):
+        try:
+            res = self.route(method)
+            if res is None:
+                return self.send_json(dict(error="not found"), 404)
+            self.send_json(res)
+        except Exception as e:
+            self.send_json(dict(error=str(e)), 500)
+
+    def do_GET(self):
+        if self.path.startswith("/api/"):
+            return self.handle_api("GET")
+        super().do_GET()
+
+    def do_PUT(self):
+        self.handle_api("PUT")
+
+    def do_POST(self):
+        self.handle_api("POST")
+
+
+def serve(port=8790):
+    print(f"horae on http://127.0.0.1:{port}")
+    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

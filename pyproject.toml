@@ -1,0 +1,26 @@
+[project]
+name = "horae"
+version = "0.1.0"
+description = "Semi-automatic time sheets from activity signals"
+requires-python = ">=3.11"
+dependencies = [
+  "pydantic>=2",
+  "icalendar>=5",
+  "recurring-ical-events>=2",
+]
+
+[project.optional-dependencies]
+anthropic = ["anthropic"]
+
+[project.scripts]
+horae = "horae.__main__:cli"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["horae*"]
+
+[tool.setuptools.package-data]
+"horae.web" = ["static/*"]

@@ -1,17 +1,26 @@
-"""Collect timestamped GitHub activity of a user for a date range.
+"""GitHub activity of a user: commits, PRs and issues opened, merges, reviews
+and comments, with their titles.
 
-Emits one JSON object per line with keys ts, kind, repo, number, title, url
-(and sha for commits). Uses the gh CLI for authentication.
+Collected via the gh CLI (search + GraphQL; the events API only reaches back
+~300 events) into data/raw/<name>/<login>-FROM_TO.jsonl.gz, one object per
+line with keys ts, kind, repo, number, title, url (and sha for commits).
 
-Usage: python3 collectors/github.py LOGIN FROM TO OUT.jsonl.gz
-       (FROM/TO as YYYY-MM-DD, inclusive)
+Options:
+  login  the GitHub user
 """
 
+import glob
 import gzip
 import json
+import os
 import subprocess
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
+
+from ..blocks import parse_ts
+from . import Source
+
+MAX_GH = 25
 
 QUERY = """
 query($q: String!, $after: String) {
@@ -132,30 +141,55 @@ def direct_commits(login, start, end):
             page += 1
 
 
-def main(login, start, end, out):
-    start, end = date.fromisoformat(start), date.fromisoformat(end)
-    lo, hi = start.isoformat(), (end + timedelta(days=1)).isoformat()
-    events, shas = [], set()
-    for n in search_items(login, start, end):
-        for e in item_events(n, login):
-            events.append(e)
-            shas.add(e.get("sha"))
-    for e in direct_commits(login, start, end):
-        if e["sha"] not in shas:
-            events.append(e)
-            shas.add(e["sha"])
-    # normalise timestamps to UTC ISO strings and keep only the requested range
-    from datetime import datetime, timezone
-    for e in events:
-        t = datetime.fromisoformat(e["ts"].replace("Z", "+00:00"))
-        e["ts"] = t.astimezone(timezone.utc).isoformat()
-    events = sorted((e for e in events if lo <= e["ts"][:10] < hi),
-                    key=lambda e: e["ts"])
-    with gzip.open(out, "wt") as f:
+class GitHub(Source):
+    def evidence(self, projects):
+        seen, evs = set(), []
+        for f in sorted(glob.glob(self.raw("*.jsonl.gz"))):
+            for line in gzip.open(f, "rt"):
+                e = json.loads(line)
+                key = (e["kind"], e["url"], e["ts"], e.get("sha"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                evs.append(dict(t=parse_ts(e["ts"]), repo=e["repo"].split("/")[-1],
+                                project=projects.repo(e["repo"]), kind=e["kind"],
+                                title=e.get("title"), number=e.get("number"),
+                                source=self.name))
+        return evs
+
+    def describe(self, events):
+        gh, seen = [], set()
+        for ev in events:
+            key = (ev["kind"], ev["repo"], ev.get("number"), ev.get("title"))
+            if key in seen:
+                continue
+            seen.add(key)
+            num = f"#{ev['number']}" if ev.get("number") else ""
+            gh.append(f"{ev['kind']} {ev['repo']}{num}: {ev.get('title') or ''}")
+        return dict(github=gh[:MAX_GH], n_github=len(gh))
+
+    def collect(self, frm, to):
+        login = self.opts["login"]
+        start, end = date.fromisoformat(frm), date.fromisoformat(to)
+        lo, hi = start.isoformat(), (end + timedelta(days=1)).isoformat()
+        events, shas = [], set()
+        for n in search_items(login, start, end):
+            for e in item_events(n, login):
+                events.append(e)
+                shas.add(e.get("sha"))
+        for e in direct_commits(login, start, end):
+            if e["sha"] not in shas:
+                events.append(e)
+                shas.add(e["sha"])
+        # normalise timestamps to UTC ISO strings and keep only the requested range
         for e in events:
-            f.write(json.dumps(e) + "\n")
-    print(len(events), "events")
-
-
-if __name__ == "__main__":
-    main(*sys.argv[1:])
+            t = datetime.fromisoformat(e["ts"].replace("Z", "+00:00"))
+            e["ts"] = t.astimezone(timezone.utc).isoformat()
+        events = sorted((e for e in events if lo <= e["ts"][:10] < hi),
+                        key=lambda e: e["ts"])
+        os.makedirs(self.raw(), exist_ok=True)
+        out = self.raw(f"{login}-{frm}_{to}.jsonl.gz")
+        with gzip.open(out, "wt") as f:
+            for e in events:
+                f.write(json.dumps(e) + "\n")
+        print(out, len(events), "events")

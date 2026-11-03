@@ -1,0 +1,50 @@
+# Copy to config/horae.toml and adapt. config/horae.toml is git-ignored.
+timezone = "Europe/Zurich"
+data_dir = "data"
+
+# Where entries are submitted, and where projects, tasks and the booking
+# history come from.
+[backend]
+type = "clickup"
+team = "1234567"            # workspace id
+user = "12345678"           # your user id
+token_keychain = "clickup-api-token"
+
+[storage]
+type = "json"
+
+# Model backends for the AI step, tried in this order: synthetic.new, the
+# Anthropic API, the `claude` CLI. Keys are read from the Keychain.
+[ai]
+synthetic_keychain = "synthetic-api-key"
+synthetic_model = "syn:large:text"
+anthropic_keychain = "anthropic-api-key"
+model = "claude-opus-5-5"
+
+# Data sources, in the order they are consulted. `type` is a built-in name or
+# "package.module:Class". Raw snapshots go to data/raw/<name>/.
+[sources.claude]
+type = "claude"
+root = "/home/me/projects"          # repos live directly below this
+hosts = { dev = "devbox" }          # workspace = ssh host
+
+[sources.github]
+type = "github"
+login = "octocat"
+
+[sources.gcal]
+type = "gcal"
+email = "me@example.com"
+url_keychain = "google-calendar-ical-url"
+
+[sources.zoom]
+type = "zoom"
+min_minutes = 5
+
+[sources.activitywatch]
+type = "activitywatch"
+url = "http://127.0.0.1:5600/api/0"
+
+[sources.notes]
+type = "notes"
+path = "data/notes.md"

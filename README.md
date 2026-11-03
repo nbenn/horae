@@ -1,0 +1,43 @@
+# horae
+
+Semi-automatic time sheets. horae collects activity signals, turns them into
+suggested time blocks, lets you review and adjust them in a week view, and
+submits the result to your billing backend when you sign off.
+
+- **Sources**: Claude Code transcripts, GitHub activity, Google Calendar, Zoom
+  usage exports, ActivityWatch (desktop activity), free-text notes.
+- **Suggestions**: a deterministic pass (when you worked, for which project),
+  then an optional AI step that picks tasks and keeps work streams coherent
+  across weeks. Desktop window titles never leave your machine.
+- **Review**: a FullCalendar week view to drag, resize, add and delete blocks,
+  lock days, and drill into desktop activity.
+- **Backend**: ClickUp. Sources, backend and storage are pluggable (see
+  `AGENTS.md`, "Extending").
+
+Blocks follow a few rules: a 30-minute grid, no overlapping entries
+(enforced, not suggested), and days that are locked or submitted stay as
+they are.
+
+## Setup
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -e '.[anthropic]'
+cp config/horae.example.toml config/horae.toml        # then adapt
+cp config/projects.example.toml config/projects.toml
+cp config/ai-conventions.example.md config/ai-conventions.md
+```
+
+Secrets (API tokens, the calendar's iCal URL) are read from the macOS
+Keychain under the service names given in `config/horae.toml`.
+
+## Use
+
+```sh
+.venv/bin/python -m horae collect all 2026-10-01 2026-10-31   # refresh raw data
+.venv/bin/python -m horae collect backend 2025-10-01 2026-10-31  # booking history
+.venv/bin/python -m horae serve                               # http://127.0.0.1:8790
+```
+
+Personal configuration (`config/*` except the templates) and all data
+(`data/`) are git-ignored.
