@@ -16,11 +16,16 @@ ClickUp (the basis for client billing).
 ## Time tracking conventions
 
 - 30 minute granularity; avoid many small blocks, typical blocks are 1.5-2.5h.
-- Entries must never overlap. `suggest.resolve_overlaps()` enforces it after
-  suggesting and after every tidy/AI pass (submitted entries win over
-  meetings, meetings over work; losers are trimmed, split or dropped and
-  flagged); the UI refuses overlapping drags, selections and typed times; the
-  server refuses to submit overlaps, also against entries already in ClickUp.
+- Entries must never overlap. This is enforced by the app, not left to the
+  AI: `save_draft()` in `app/server.py` refuses to write any draft with
+  overlaps, whoever produced it. Passes resolve overlaps deterministically
+  first (`suggest.resolve_overlaps()`: submitted entries and locked days win
+  over meetings, meetings over work; losers are trimmed, split or dropped and
+  flagged). The UI refuses overlapping drags, selections and typed times, and
+  submission also checks against entries already in ClickUp.
+- Days can be locked (`locked_days` in the draft, padlock in the UI). Blocks on
+  a locked day are frozen like submitted ones: the server ignores UI changes
+  to them, tidy/AI passes skip them, and "Regenerate" carries them over.
 - Only one project can be billed at any point in time. Parallel work is resolved
   by making tracked time per day roughly proportional to time spent per task.
 - Billing is usually aggregated (e.g. per repo/project), not per GitHub issue.

@@ -282,9 +282,17 @@ def subtract(span, cuts):
     return segs
 
 
-def resolve_overlaps(blocks, flags=None):
+def block_day(b):
+    """Local date a block belongs to (by its start)."""
+    s = b["start"]
+    s = s if isinstance(s, datetime) else datetime.fromisoformat(s.replace("Z", "+00:00"))
+    return s.astimezone(TZ).date().isoformat()
+
+
+def resolve_overlaps(blocks, flags=None, locked=()):
     """Enforce that no two blocks overlap. Higher priority blocks keep their
-    time: submitted entries, then meetings, then work; among equals the
+    time: submitted entries and blocks on `locked` days (ISO dates), then
+    meetings, then work; among equals the
     earlier, then the longer one wins. Lower priority blocks are trimmed
     around them (or split, if one sits in the middle); pieces shorter than 30
     minutes are dropped, except for meetings. Works on datetimes or ISO
@@ -297,8 +305,8 @@ def resolve_overlaps(blocks, flags=None):
 
     def prio(b):
         s, e = dt(b["start"]), dt(b["end"])
-        return (-(2 if b.get("clickup_id") else 1 if b.get("kind") == "meeting" else 0),
-                s, -(e - s))
+        fixed = b.get("clickup_id") or block_day(b) in locked
+        return (-(2 if fixed else 1 if b.get("kind") == "meeting" else 0), s, -(e - s))
 
     placed, out = [], []
     for b in sorted(blocks, key=prio):
@@ -310,6 +318,10 @@ def resolve_overlaps(blocks, flags=None):
             what = b.get("title") or b.get("task") or "block"
             flags.append(f"{'dropped' if not segs else 'trimmed'} '{what}' at "
                          f"{s.astimezone(TZ):%a %H:%M} to avoid an overlap")
+        if segs == [(s, e)]:  # untouched: keep the block exactly as it was
+            out.append(b)
+            placed.append((s, e))
+            continue
         for i, (a, z) in enumerate(segs):
             part = dict(b, start=back(a, b["start"]), end=back(z, b["end"]))
             if i and "id" in b:

@@ -52,6 +52,11 @@ function block(id) {
   return state.draft.blocks.find((b) => b.id === id);
 }
 
+const dayOf = (b) => isoDate(new Date(b.start));
+const isLocked = (iso) => (state.draft?.locked_days || []).includes(iso);
+// blocks nobody may change: submitted ones and those on locked days
+const frozen = (b) => !!b.clickup_id || isLocked(dayOf(b));
+
 async function api(method, path, body) {
   const res = await fetch(path, {
     method,
@@ -92,7 +97,12 @@ async function save() {
     if (monday === state.monday) state.draft.updated = d.updated;
     status("saved");
   } catch (e) {
-    status(`save failed: ${e.message}`);
+    // the server refused the change: go back to what is stored
+    status(`not saved: ${e.message}`);
+    if (state.monday) {
+      state.draft = await api("GET", `/api/week?monday=${state.monday}`);
+      render();
+    }
   }
 }
 
@@ -121,6 +131,11 @@ const calendar = new FullCalendar.Calendar($("calendar"), {
   // entries must never overlap; the shaded activity in the background doesn't count
   eventOverlap: (still) => still.display === "background",
   selectOverlap: (ev) => ev.display === "background",
+  // nothing may land on a locked day
+  eventAllow: (drop) => !isLocked(isoDate(drop.start)),
+  selectAllow: (sel) => !isLocked(isoDate(sel.start)),
+  dayHeaderClassNames: (arg) => (isLocked(isoDate(arg.date)) ? ["locked-day"] : []),
+  dayCellClassNames: (arg) => (isLocked(isoDate(arg.date)) ? ["locked-day"] : []),
   dayHeaderContent: (arg) => dayHeader(arg.date),
   eventContent: (arg) => eventContent(arg.event),
   eventClassNames: (arg) => arg.event.extendedProps.classes || [],
@@ -158,11 +173,12 @@ function dayHeader(date) {
   const iso = isoDate(date);
   const label = date.toLocaleDateString([], { weekday: "short", day: "2-digit", month: "2-digit" });
   const meta = state.draft?.days.find((d) => d.date === iso);
-  if (meta?.off) return { html: `${label}<br><span class="day-off">off</span>` };
+  const lock = `<button class="lock-btn" data-date="${iso}" title="${isLocked(iso) ? "Unlock" : "Lock"} this day">${isLocked(iso) ? "🔒" : "🔓"}</button>`;
+  if (meta?.off) return { html: `${label}<br><span class="day-off">off</span> ${lock}` };
   const tot = (state.draft?.blocks || [])
     .filter((b) => isoDate(new Date(b.start)) === iso)
     .reduce((s, b) => s + hours(b), 0);
-  return { html: `${label}<br><span class="day-total">${fmtH(tot)}</span>` };
+  return { html: `${label}<br><span class="day-total">${fmtH(tot)}</span> ${lock}` };
 }
 
 function eventContent(ev) {
@@ -213,8 +229,9 @@ function events() {
     if (b.id === state.selected) classes.push("selected");
     if (!b.list_id || !(b.task_id || b.task)) classes.push("unassigned");
     if (b.clickup_id) classes.push("submitted");
+    if (isLocked(dayOf(b))) classes.push("locked");
     out.push({
-      id: b.id, start: b.start, end: b.end, editable: !b.clickup_id,
+      id: b.id, start: b.start, end: b.end, editable: !frozen(b),
       backgroundColor: color(b.list_id), borderColor: b.kind === "meeting" ? "#57534e" : color(b.list_id),
       extendedProps: { blockId: b.id, kind: b.kind, classes },
     });
@@ -227,7 +244,10 @@ function events() {
 function render() {
   calendar.removeAllEvents();
   calendar.addEventSource(events());
+  // fresh functions make FullCalendar redraw headers and day shading
   calendar.setOption("dayHeaderContent", (arg) => dayHeader(arg.date));
+  calendar.setOption("dayHeaderClassNames", (arg) => (isLocked(isoDate(arg.date)) ? ["locked-day"] : []));
+  calendar.setOption("dayCellClassNames", (arg) => (isLocked(isoDate(arg.date)) ? ["locked-day"] : []));
   renderSummary();
   renderEditor();
 }
@@ -251,7 +271,8 @@ function renderSummary() {
   $("by-day").innerHTML = state.draft.days
     .map((d) => {
       const label = new Date(d.date + "T12:00:00").toLocaleDateString([], { weekday: "short", day: "2-digit", month: "2-digit" });
-      return `<tr><td>${label}</td><td class="h">${d.off ? "off" : fmtH(byDay.get(d.date) || 0)}</td></tr>`;
+      const lock = `<button class="lock-btn" data-date="${d.date}" title="${isLocked(d.date) ? "Unlock" : "Lock"} this day">${isLocked(d.date) ? "🔒" : "🔓"}</button>`;
+      return `<tr class="${isLocked(d.date) ? "locked-row" : ""}"><td>${lock} ${label}</td><td class="h">${d.off ? "off" : fmtH(byDay.get(d.date) || 0)}</td></tr>`;
     })
     .join("");
   $("ai-summary-box").hidden = !state.draft.ai_summary;
@@ -270,17 +291,18 @@ async function renderEditor() {
   $("editor").hidden = !b;
   if (!b) return;
   const s = new Date(b.start), e = new Date(b.end);
-  $("ed-time").textContent = `${s.toLocaleDateString([], { weekday: "long", day: "2-digit", month: "2-digit" })}${b.clickup_id ? " · submitted" : ""}`;
+  $("ed-time").textContent = `${s.toLocaleDateString([], { weekday: "long", day: "2-digit", month: "2-digit" })}${
+    b.clickup_id ? " · submitted" : isLocked(dayOf(b)) ? " · day locked 🔒" : ""}`;
   for (const [id, d] of [["ed-start", s], ["ed-end", e]]) {
     const el = $(id);
     if (document.activeElement !== el) { el.value = hhmm(d, id === "ed-end" && d.getDate() !== s.getDate()); el.classList.remove("invalid"); }
-    el.disabled = !!b.clickup_id;
+    el.disabled = frozen(b);
   }
   $("ed-dur").textContent = fmtH(hours(b));
   const proj = $("ed-project"), inp = $("ed-task");
   if (document.activeElement !== proj) proj.value = b.list_id ? (project(b.list_id)?.name || b.list_id) : "";
   if (document.activeElement !== inp) inp.value = b.task || "";
-  for (const el of [proj, inp, $("ed-delete"), $("ed-ai"), $("ed-split")]) el.disabled = !!b.clickup_id;
+  for (const el of [proj, inp, $("ed-delete"), $("ed-ai"), $("ed-split")]) el.disabled = frozen(b);
   $("ed-split").disabled ||= hours(b) < 1;
   $("ed-new").hidden = !(b.task && !b.task_id);
   $("ed-new").textContent = `New task "${b.task}" will be created in ${project(b.list_id)?.name || "the chosen list"} on submit.`;
@@ -404,7 +426,7 @@ function overlapping() {
 function commitTime(which) {
   const b = block(state.selected);
   const el = $(which === "start" ? "ed-start" : "ed-end");
-  if (!b || b.clickup_id) return;
+  if (!b || frozen(b)) return;
   const mins = parseTime(el.value);
   const day = new Date(b.start);
   day.setHours(0, 0, 0, 0);
@@ -536,9 +558,30 @@ $("ed-split").addEventListener("click", () => {
   changed();
 });
 
+async function toggleLock(iso) {
+  clearTimeout(saveTimer);
+  await save();
+  try {
+    state.draft = await api("POST", `/api/lock?monday=${state.monday}&date=${iso}&locked=${isLocked(iso) ? 0 : 1}`);
+    render();
+    status(`${iso} ${isLocked(iso) ? "locked" : "unlocked"}`);
+  } catch (e) {
+    status(`failed: ${e.message}`);
+  }
+}
+
+// padlocks live in FullCalendar's headers and the per-day table
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest(".lock-btn");
+  if (!btn) return;
+  e.preventDefault();
+  e.stopPropagation();
+  toggleLock(btn.dataset.date);
+}, true);
+
 function deleteSelected() {
   const b = state.selected && block(state.selected);
-  if (!b || b.clickup_id) return;
+  if (!b || frozen(b)) return;
   state.draft.blocks = state.draft.blocks.filter((x) => x.id !== b.id);
   state.selected = null;
   changed();
@@ -613,7 +656,7 @@ $("tidy").addEventListener("click", () =>
 
 for (const [id, scope] of [["ai-gaps", "gaps"], ["ai-all", "all"]]) {
   $(id).addEventListener("click", () => {
-    const gaps = state.draft.blocks.filter((b) => !b.clickup_id && (!b.list_id || !(b.task_id || b.task))).length;
+    const gaps = state.draft.blocks.filter((b) => !frozen(b) && (!b.list_id || !(b.task_id || b.task))).length;
     if (scope === "gaps" && !gaps) return status("no blocks without project or task");
     serverPass(`/api/ai/${scope}`,
       scope === "gaps" ? `asking the model about ${gaps} block(s)…` : "asking the model for tasks… (takes a few minutes)",

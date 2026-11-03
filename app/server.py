@@ -161,23 +161,50 @@ def new_draft(monday):
                 created=datetime.now(timezone.utc).isoformat())
 
 
+def frozen(d, b):
+    """Blocks nobody may change: submitted ones and those on locked days."""
+    return bool(b.get("clickup_id")) or suggest.block_day(b) in set(d.get("locked_days", []))
+
+
 def load_draft(monday, regenerate=False):
     path = draft_path(monday)
     with LOCK:
         if os.path.exists(path) and not regenerate:
             with open(path) as f:
                 return json.load(f)
+        d = new_draft(monday)
         if regenerate and os.path.exists(path):
+            # rebuild only what isn't frozen: locked days and submitted
+            # blocks are carried over unchanged
             with open(path) as f:
                 old = json.load(f)
-            if any(b.get("clickup_id") for b in old["blocks"]):
-                raise RuntimeError("week already (partly) submitted")
-        d = new_draft(monday)
+            locked = set(old.get("locked_days", []))
+            keep = [b for b in old["blocks"] if frozen(old, b)]
+            keep_days = {suggest.block_day(b) for b in keep} | locked
+            d["blocks"] = suggest.resolve_overlaps(
+                keep + [b for b in d["blocks"] if suggest.block_day(b) not in locked],
+                locked=keep_days)
+            d["days"] = [o if o["date"] in locked else n for o, n in zip(old["days"], d["days"])]
+            d["locked_days"] = sorted(locked)
         save_draft(monday, d)
         return d
 
 
+def check_invariants(d):
+    """The draft store refuses states that must never exist, whoever (UI, a
+    pass, a bug) produced them."""
+    spans = sorted((ms(b["start"]), ms(b["end"]), b.get("task") or b.get("title") or b["id"])
+                   for b in d["blocks"])
+    for s, e, what in spans:
+        if e <= s:
+            raise RuntimeError(f"block '{what}' ends before it starts")
+    for a, b in zip(spans, spans[1:]):
+        if b[0] < a[1]:
+            raise RuntimeError(f"refusing to save overlapping entries: '{a[2]}' and '{b[2]}'")
+
+
 def save_draft(monday, d):
+    check_invariants(d)
     os.makedirs("data/drafts", exist_ok=True)
     tmp = draft_path(monday) + ".tmp"
     with open(tmp, "w") as f:
@@ -188,11 +215,24 @@ def save_draft(monday, d):
 def update_blocks(monday, blocks):
     with LOCK:
         d = json.load(open(draft_path(monday)))
-        submitted = {b["id"]: b for b in d["blocks"] if b.get("clickup_id")}
-        # submitted blocks are immutable
-        d["blocks"] = list(submitted.values()) + [
-            b for b in blocks if b["id"] not in submitted]
+        locked = set(d.get("locked_days", []))
+        # frozen blocks stay as stored; incoming changes to them, and new or
+        # moved blocks landing on a locked day, are ignored
+        keep = [b for b in d["blocks"] if frozen(d, b)]
+        keep_ids = {b["id"] for b in keep}
+        d["blocks"] = keep + [b for b in blocks if b["id"] not in keep_ids
+                              and suggest.block_day(b) not in locked]
         d["updated"] = datetime.now(timezone.utc).isoformat()
+        save_draft(monday, d)
+        return d
+
+
+def set_lock(monday, day, lock):
+    with LOCK:
+        d = json.load(open(draft_path(monday)))
+        days = set(d.get("locked_days", []))
+        (days.add if lock else days.discard)(day)
+        d["locked_days"] = sorted(days)
         save_draft(monday, d)
         return d
 
@@ -329,6 +369,8 @@ class Handler(SimpleHTTPRequestHandler):
             return update_blocks(monday, self.body()["blocks"])
         if method == "POST" and p in ("/api/ai/gaps", "/api/ai/all"):
             return ai_tasks(monday, p.rsplit("/", 1)[1])
+        if method == "POST" and p == "/api/lock":
+            return set_lock(monday, q["date"], q.get("locked") == "1")
         if method == "POST" and p == "/api/tidy":
             return tidy(monday)
         if method == "GET" and p == "/api/resolve":

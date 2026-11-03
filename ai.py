@@ -201,10 +201,11 @@ def previous_streams(monday, list_ids, weeks=COHERENCE_WEEKS):
     return out
 
 
-def needs_ai(b, scope):
+def needs_ai(b, scope, locked=()):
     """Blocks the AI may change. scope "gaps": only blocks missing a project
-    or task; "all": everything the user hasn't set by hand."""
-    if b.get("clickup_id") or b.get("task_source") == "user":
+    or task; "all": everything the user hasn't set by hand. Never blocks on
+    locked days or already submitted ones."""
+    if b.get("clickup_id") or b.get("task_source") == "user" or suggest.block_day(b) in locked:
         return False
     missing = not b.get("list_id") or not (b.get("task_id") or b.get("task"))
     if scope == "gaps":
@@ -222,7 +223,8 @@ def build_request(draft, scope="all"):
     lo, hi = start, start + timedelta(days=7)
     claude = sorted((e for e in events if lo <= e["t"] < hi), key=lambda e: e["t"])
     github = sorted((e for e in gh if lo <= e["t"] < hi), key=lambda e: e["t"])
-    blocks = [b for b in draft["blocks"] if needs_ai(b, scope)]
+    locked = set(draft.get("locked_days", []))
+    blocks = [b for b in draft["blocks"] if needs_ai(b, scope, locked)]
     names = {p["clickup_list"]: p["name"] for p in projects.p.values()}
     # plus every list booked in the past year, so e.g. admin work has a home
     for h in suggest.clickup_history():
@@ -396,9 +398,11 @@ def assign(draft, scope="all"):
 
 
 def apply(draft, assignments):
+    locked = set(draft.get("locked_days", []))
     for b in draft["blocks"]:
         a = assignments.get(b["id"])
-        if a and not b.get("clickup_id") and b.get("task_source") != "user":
+        # the draft may have changed while the model ran (e.g. a day got locked)
+        if a and needs_ai(b, "all", locked):
             b["list_id"], b["task_id"], b["task"] = a["list_id"], a["task_id"], a["task"]
             b["task_source"] = "ai"
             b["ai_reason"] = a["reason"]
@@ -411,15 +415,21 @@ MAX_BLOCK_H = 5.0
 def tidy(draft, cap=MAX_BLOCK_H):
     """Join touching work blocks on the same task as long as the result stays
     within `cap` hours, and split work blocks longer than `cap` into equal
-    parts on the 30 minute grid. Submitted blocks are left alone."""
+    parts on the 30 minute grid. Submitted blocks and locked days are left
+    alone."""
+    locked = set(draft.get("locked_days", []))
+
     def key(b):
         return (b.get("list_id"), b.get("task_id") or (b.get("task") or "").lower())
+
+    def fixed(b):
+        return b.get("clickup_id") or suggest.block_day(b) in locked
 
     out = []
     for b in sorted(draft["blocks"], key=lambda b: ms(b["start"])):
         prev = out[-1] if out else None
         if (prev and b["kind"] == prev["kind"] == "work"
-                and not b.get("clickup_id") and not prev.get("clickup_id")
+                and not fixed(b) and not fixed(prev)
                 and key(b) == key(prev) and key(b)[1]
                 and ms(prev["end"]) == ms(b["start"])
                 and (ms(b["end"]) - ms(prev["start"])) / 3600 <= cap):
@@ -432,7 +442,7 @@ def tidy(draft, cap=MAX_BLOCK_H):
     final = []
     for b in out:
         h = (ms(b["end"]) - ms(b["start"])) / 3600
-        if b["kind"] != "work" or b.get("clickup_id") or h <= cap:
+        if b["kind"] != "work" or fixed(b) or h <= cap:
             final.append(b)
             continue
         slots = round(h * 2)
@@ -446,7 +456,7 @@ def tidy(draft, cap=MAX_BLOCK_H):
                 part["id"] = os.urandom(6).hex()
             final.append(part)
             t += timedelta(minutes=30 * k)
-    draft["blocks"] = suggest.resolve_overlaps(final)
+    draft["blocks"] = suggest.resolve_overlaps(final, locked=locked)
     return draft
 
 

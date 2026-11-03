@@ -153,6 +153,10 @@ pre { white-space: pre-wrap; font-size: 12px; }
 .fc-event.block.submitted .fc-event-main::before { content: "✓ "; }
 .fc-event.existing { opacity: .55; }
 .fc-event.existing .fc-event-main { color: #1c1917; }
+.fc .locked-day { background-image: repeating-linear-gradient(135deg, transparent 0 8px, rgba(120, 113, 108, .12) 8px 16px); }
+.fc-event.block.locked { opacity: .75; cursor: default; }
+.lock-btn { border: 0; background: none; padding: 0 2px; font-size: 12px; cursor: pointer; }
+.locked-row td { color: var(--muted); }
 .ev-task { font-weight: 600; }
 .ev-sub { font-size: 11px; opacity: .8; }
 .day-total { font-weight: 400; color: var(--muted); margin-left: 4px; }
