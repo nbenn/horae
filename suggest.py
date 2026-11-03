@@ -104,7 +104,9 @@ def claude_events(projects):
         ws = os.path.basename(f).split("-")[0]
         evs.append(dict(t=parse_ts(e["timestamp"]), cwd=e.get("cwd"),
                         session=e.get("sessionId"), ws=ws,
-                        human=e["type"] == "user" and bool(e.get("text"))))
+                        human=e["type"] == "user" and bool(e.get("text"))
+                        and not e.get("isSidechain"),
+                        text=e.get("text")))
     # repo from cwd; sessions started in the projects root borrow the dominant
     # repo of the session
     for e in evs:
@@ -140,7 +142,8 @@ def github_events(projects):
             continue
         seen.add(key)
         evs.append(dict(t=parse_ts(e["ts"]), repo=e["repo"].split("/")[-1],
-                        project=projects.repo(e["repo"]), kind=e["kind"]))
+                        project=projects.repo(e["repo"]), kind=e["kind"],
+                        title=e.get("title"), number=e.get("number")))
     return evs
 
 

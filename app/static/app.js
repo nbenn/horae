@@ -247,6 +247,8 @@ function renderSummary() {
       return `<tr><td>${label}</td><td class="h">${d.off ? "off" : fmtH(byDay.get(d.date) || 0)}</td></tr>`;
     })
     .join("");
+  $("ai-summary-box").hidden = !state.draft.ai_summary;
+  $("ai-summary").textContent = state.draft.ai_summary || "";
   const flags = state.draft.days.flatMap((d) => d.flags.map((f) => `${d.date.slice(5)}: ${f}`));
   const unassigned = state.draft.blocks.filter((b) => !b.list_id || !(b.task_id || b.task)).length;
   if (unassigned) flags.unshift(`${unassigned} block(s) without project or task`);
@@ -271,7 +273,8 @@ async function renderEditor() {
   if (document.activeElement !== inp) inp.value = b.task || "";
   for (const el of [sel, inp, $("ed-delete")]) el.disabled = !!b.clickup_id;
   $("ed-new").hidden = !(b.task && !b.task_id);
-  $("ed-evidence").textContent = [b.title, (b.repos || []).length ? `repos: ${b.repos.join(", ")}` : null, b.why]
+  $("ed-evidence").textContent = [b.ai_reason ? `AI: ${b.ai_reason}` : null, b.title,
+    (b.repos || []).length ? `repos: ${b.repos.join(", ")}` : null, b.why]
     .filter(Boolean).join(" · ");
   const ts = await tasksFor(b.list_id);
   if (state.selected !== b.id) return;
@@ -290,6 +293,7 @@ $("ed-project").addEventListener("change", (e) => {
   b.list_id = e.target.value || null;
   b.task_id = null;
   b.task = null;
+  b.task_source = "user";
   $("ed-task").value = "";
   state.last = { list_id: b.list_id, task_id: null, task: null };
   changed();
@@ -301,6 +305,7 @@ $("ed-task").addEventListener("input", async (e) => {
   const match = (await tasksFor(b.list_id)).find((t) => t.name.trim().toLowerCase() === name.toLowerCase());
   b.task = match ? match.name : name || null;
   b.task_id = match ? match.id : null;
+  b.task_source = "user";
   state.last = { list_id: b.list_id, task_id: b.task_id, task: b.task };
   changed();
 });
@@ -355,6 +360,25 @@ $("regenerate").addEventListener("click", async () => {
     status("regenerated");
   } catch (e) {
     status(`failed: ${e.message}`);
+  }
+});
+
+$("ai").addEventListener("click", async () => {
+  clearTimeout(saveTimer);
+  await save();
+  const btn = $("ai");
+  btn.disabled = true;
+  status("asking the model for tasks… (takes a few minutes)");
+  try {
+    const res = await api("POST", `/api/ai?monday=${state.monday}`);
+    state.draft = res.draft;
+    for (const b of state.draft.blocks) if (b.list_id) delete state.tasks[b.list_id];
+    render();
+    status(`AI assigned tasks to ${res.assigned} block(s); blocks you edited by hand were kept`);
+  } catch (e) {
+    status(`AI step failed: ${e.message}`);
+  } finally {
+    btn.disabled = false;
   }
 });
 

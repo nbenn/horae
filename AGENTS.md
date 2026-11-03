@@ -77,6 +77,28 @@ draft; submitted blocks are locked. Never trigger submission yourself: it
 writes to the user's ClickUp account and is only done by the user from the UI.
 Suggestions are deliberately over-estimates that the user trims.
 
+## AI step
+
+`ai.py` picks a task within the fixed project for each block (button "Suggest
+tasks (AI)" in the app, or `.venv/bin/python ai.py MONDAY [--dump]`). Evidence
+per block: the user's agent prompts with their repo/task directory, and GitHub
+activity with titles. Candidates: tasks booked in the last 120 days. Coherence
+window: tasks booked or drafted in the 2 weeks before are passed along so
+streams keep their names across weeks, so weeks should be done in order.
+Blocks the user edited (`task_source = "user"`), submitted blocks and meetings
+with a known task are left alone. Afterwards touching blocks on the same task
+are merged. Backend: synthetic.new (Keychain `synthetic-api-key`, model
+`HORAE_AI_MODEL`, default `syn:large:text`), else Anthropic API (Keychain
+`anthropic-api-key`), else the `claude` CLI. A week takes ~3-4 minutes.
+
+## Persistence
+
+Plain files under `data/` (git-ignored): raw collector output in `data/raw/`,
+one draft per week in `data/drafts/<monday>.json` (current blocks plus the
+`suggested` and `suggested_ai` snapshots), and on submission
+`data/feedback/<monday>.json` with suggested vs. final blocks, meant for
+deriving rules from the user's edits.
+
 ## Secrets
 
 The ClickUp personal API token is stored in the macOS Keychain (not in env vars

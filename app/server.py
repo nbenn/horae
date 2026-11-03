@@ -6,6 +6,7 @@ suggest.py the first time it is opened and then only changed by the UI.
 Usage: python3 app/server.py [PORT]   (default 8790, binds to 127.0.0.1)
 """
 
+import copy
 import json
 import os
 import subprocess
@@ -153,7 +154,9 @@ def new_draft(monday):
         meta.append(dict(date=d["date"], off=d.get("off"), flags=d["flags"],
                          activity=[[a.isoformat(), b.isoformat()]
                                    for a, b in d.get("activity", [])]))
+    # `suggested` keeps the untouched suggestion so edits can be learned from
     return dict(monday=monday.isoformat(), blocks=blocks, days=meta,
+                suggested=copy.deepcopy(blocks),
                 created=datetime.now(timezone.utc).isoformat())
 
 
@@ -193,6 +196,32 @@ def update_blocks(monday, blocks):
         return d
 
 
+def ai_tasks(monday):
+    import ai  # needs the venv (pydantic, anthropic)
+    with LOCK:
+        d = json.load(open(draft_path(monday)))
+    assignments, summary = ai.assign(d)  # slow; don't hold the lock
+    with LOCK:
+        d = json.load(open(draft_path(monday)))
+        ai.apply(d, assignments)
+        d["ai_summary"] = summary
+        # the AI's version of the suggestion, before any later edits
+        d["suggested_ai"] = copy.deepcopy(d["blocks"])
+        save_draft(monday, d)
+    return dict(draft=d, assigned=len(assignments), summary=summary)
+
+
+def record_feedback(d):
+    """Store what was suggested next to what was submitted, so recurring
+    edits (trimmed days, renamed tasks, moved blocks) can become rules."""
+    os.makedirs("data/feedback", exist_ok=True)
+    with open(f"data/feedback/{d['monday']}.json", "w") as f:
+        json.dump(dict(monday=d["monday"], submitted=d.get("submitted"),
+                       suggested=d.get("suggested"),
+                       suggested_ai=d.get("suggested_ai"),
+                       final=d["blocks"]), f, indent=1)
+
+
 def submit(monday):
     with LOCK:
         d = json.load(open(draft_path(monday)))
@@ -221,6 +250,7 @@ def submit(monday):
             # persist progress even if a request failed midway
             if created:
                 d["submitted"] = datetime.now(timezone.utc).isoformat()
+                record_feedback(d)
             save_draft(monday, d)
         return dict(created=created, new_tasks=len(new_tasks), draft=d)
 
@@ -266,6 +296,8 @@ class Handler(SimpleHTTPRequestHandler):
             return load_draft(monday, regenerate=True)
         if method == "PUT" and p == "/api/week":
             return update_blocks(monday, self.body()["blocks"])
+        if method == "POST" and p == "/api/ai":
+            return ai_tasks(monday)
         if method == "POST" and p == "/api/submit":
             return submit(monday)
         return None

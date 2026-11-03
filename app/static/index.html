@@ -19,6 +19,7 @@
     <span id="status"></span>
     <div class="actions">
       <button id="regenerate">Regenerate</button>
+      <button id="ai">Suggest tasks (AI)</button>
       <button id="submit" class="primary">Sign off &amp; submit</button>
     </div>
   </header>
@@ -43,6 +44,10 @@
         <h2>Week <span id="week-total"></span></h2>
         <table id="by-project"></table>
         <table id="by-day"></table>
+      </section>
+      <section id="ai-summary-box" hidden>
+        <h2>AI summary</h2>
+        <p id="ai-summary" class="hint"></p>
       </section>
       <section>
         <h2>Flags</h2>
