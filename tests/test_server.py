@@ -1,0 +1,116 @@
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+import pytest
+
+from horae import backends
+from horae.web.server import Handler
+
+pytestmark = pytest.mark.usefixtures("clean_drafts")
+MON = "2026-03-02"
+
+
+@pytest.fixture(scope="module")
+def url():
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_port}"
+    srv.shutdown()
+
+
+def call(url, method, path, body=None):
+    req = urllib.request.Request(url + path, method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status, json.load(r)
+    except urllib.error.HTTPError as e:
+        return e.code, json.load(e)
+
+
+def test_static_page(url):
+    with urllib.request.urlopen(url + "/") as r:
+        assert b"<title>horae</title>" in r.read()
+
+
+def test_read_endpoints(url):
+    status, projects = call(url, "GET", "/api/projects")
+    assert status == 200
+    assert [(p["list_id"], p["key"]) for p in projects] == [("L1", "acme"), ("L2", "internal"), ("L3", None)]
+    _, tasks = call(url, "GET", "/api/tasks?list=L1")
+    assert [t["name"] for t in tasks] == ["parser", "Meetings"]  # history only, no network
+    _, desk = call(url, "GET", f"/api/desk?monday={MON}")
+    thu = desk[3]
+    assert thu["date"] == "2026-03-05" and len(thu["sessions"]) == 2
+    _, detail = call(url, "GET", "/api/desk/detail?start=2026-03-05T09:00:00%2B01:00"
+                                 "&end=2026-03-05T12:00:00%2B01:00")
+    assert detail["apps"][0]["app"] == "Editor"
+    _, notes = call(url, "GET", "/api/notes")
+    assert "worked offline" in notes["text"]
+    assert call(url, "GET", "/api/nope")[0] == 404
+
+
+def test_edit_lock_and_refuse_overlaps(url):
+    _, week = call(url, "GET", f"/api/week?monday={MON}")
+    blocks = week["blocks"]
+    a, b = blocks[:2]
+    status, err = call(url, "PUT", f"/api/week?monday={MON}",
+                       dict(blocks=[dict(a, end=b["end"])] + blocks[1:]))
+    assert status == 500 and "overlapping" in err["error"]
+    _, week = call(url, "POST", f"/api/lock?monday={MON}&date=2026-03-03&locked=1")
+    assert week["locked_days"] == ["2026-03-03"]
+    _, week = call(url, "POST", f"/api/tidy?monday={MON}")
+    assert len(week["blocks"]) == len(blocks)
+
+
+def test_submit_creates_tasks_and_entries_then_locks_the_week(url):
+    fake = backends.load()
+    fake.created.clear()
+    _, week = call(url, "GET", f"/api/week?monday={MON}")
+    # incomplete blocks block submission
+    status, job = call(url, "POST", f"/api/submit?monday={MON}")
+    while job["state"] == "running":
+        time.sleep(0.05)
+        _, job = call(url, "GET", f"/api/submit?monday={MON}")
+    assert job["state"] == "error" and "without project or task" in job["error"]
+
+    for b in week["blocks"]:
+        b["list_id"] = b["list_id"] or "L2"
+        b["task"] = b["task"] or "pairing"
+    call(url, "PUT", f"/api/week?monday={MON}", dict(blocks=week["blocks"]))
+    _, job = call(url, "POST", f"/api/submit?monday={MON}")
+    while job["state"] == "running":
+        time.sleep(0.05)
+        _, job = call(url, "GET", f"/api/submit?monday={MON}")
+    assert job["state"] == "done", job
+    res = job["result"]
+    assert res["created"] == len(week["blocks"])
+    kinds = [c[0] for c in fake.created]
+    assert kinds.count("entry") == len(week["blocks"])
+    assert {c[2] for c in fake.created if c[0] == "task"} == {"pairing", "api"}
+    d = res["draft"]
+    assert all(b["clickup_id"] for b in d["blocks"]) and len(d["locked_days"]) == 7
+
+
+def test_submit_refuses_overlap_with_booked_entries(url):
+    fake = backends.load()
+    _, week = call(url, "GET", f"/api/week?monday={MON}")
+    for b in week["blocks"]:
+        b["list_id"] = b["list_id"] or "L2"
+        b["task"] = b["task"] or "pairing"
+    call(url, "PUT", f"/api/week?monday={MON}", dict(blocks=week["blocks"]))
+    b = week["blocks"][0]
+    fake.booked = [dict(id="old", start=b["start"], end=b["end"], task="x", list="y")]
+    try:
+        _, job = call(url, "POST", f"/api/submit?monday={MON}")
+        while job["state"] == "running":
+            time.sleep(0.05)
+            _, job = call(url, "GET", f"/api/submit?monday={MON}")
+        assert job["state"] == "error" and "overlap" in job["error"]
+    finally:
+        fake.booked = []

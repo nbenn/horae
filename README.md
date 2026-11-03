@@ -1,5 +1,7 @@
 # horae
 
+[![CI](https://github.com/nbenn/horae/actions/workflows/ci.yml/badge.svg)](https://github.com/nbenn/horae/actions/workflows/ci.yml)
+
 Semi-automatic time sheets. horae collects activity signals, turns them into
 suggested time blocks, lets you review and adjust them in a week view, and
 submits the result to your billing backend when you sign off.
@@ -25,7 +27,7 @@ python3 -m venv .venv
 .venv/bin/pip install -e '.[anthropic]'
 cp config/horae.example.toml config/horae.toml        # then adapt
 cp config/projects.example.toml config/projects.toml
-cp config/ai-conventions.example.md config/ai-conventions.md
+cp horae/ai/conventions.md config/ai-conventions.md        # optional
 ```
 
 Secrets (API tokens, the calendar's iCal URL) are read from the macOS
@@ -41,3 +43,14 @@ Keychain under the service names given in `config/horae.toml`.
 
 Personal configuration (`config/*` except the templates) and all data
 (`data/`) are git-ignored.
+
+## Development
+
+```sh
+.venv/bin/pip install -e '.[dev]'
+.venv/bin/ruff check .
+.venv/bin/python -m pytest
+```
+
+Releases: bump `version` in `pyproject.toml`, then push a matching tag
+(`git tag v0.2.0 && git push origin v0.2.0`).

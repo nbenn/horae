@@ -32,6 +32,18 @@ dependencies). The preview config (`.claude/launch.json`, name `horae`) runs
 `python -m horae serve 8790`. The server caches modules and the backend's
 task lists: restart it after changing Python code.
 
+## Tests and CI
+
+`.venv/bin/python -m pytest` (install with `pip install -e '.[dev]'`) and
+`.venv/bin/ruff check .`. The tests build a synthetic world in a temp dir
+(`tests/conftest.py`: config plus raw data for the week of 2026-03-02) and
+use `tests.fakes.FakeBackend`, so they never touch real data, the Keychain or
+the network; extend that world rather than reading `data/`. GitHub Actions
+(`.github/workflows/ci.yml`) runs lint and tests on Python 3.11-3.14 and macOS
+and checks the built wheel; pushing a tag `vX.Y.Z` matching the version in
+`pyproject.toml` builds the package and publishes a GitHub release
+(`release.yml`).
+
 ## Extending
 
 Sources, the billing backend and storage are chosen in `config/horae.toml` by
