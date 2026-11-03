@@ -437,20 +437,21 @@ def zoom_meetings(min_minutes=5):
     return out
 
 
-def round5(t):
-    base = t.replace(second=0, microsecond=0)
-    return base + timedelta(minutes=5 * round((base.minute + t.second / 60) / 5) - base.minute)
+def round_zoom(s, e):
+    """Zoom times to the nearest half hour, keeping at least one slot."""
+    s, e = round_slot(s), round_slot(e)
+    return s, max(e, s + SLOT)
 
 
 def apply_zoom(day, blocks, zoom, flags):
     """Zoom knows when calls actually happened. A call overlapping a calendar
     meeting by at least half of the shorter of the two replaces that
     meeting's times; a call without one becomes a meeting of its own, project
-    left open. Times are rounded to 5 minutes."""
+    left open. Times are rounded to the nearest half hour."""
     for z in zoom:
         if z["start"].date() != day:
             continue
-        s, e = round5(z["start"]), round5(z["end"])
+        s, e = round_zoom(z["start"], z["end"])
         best, best_ov = None, timedelta(0)
         for b in blocks:
             ov = min(b["end"], z["end"]) - max(b["start"], z["start"])

@@ -62,7 +62,7 @@ ClickUp (the basis for client billing).
   user exports Reports -> Usage as CSV per month into `data/raw/zoom/` (only
   meetings the user hosted; times in Europe/Zurich). `suggest.zoom_meetings()`
   reads them, skipping solo calls and calls under 5 min. A call overlapping a
-  calendar meeting by at least half replaces its times (rounded to 5 min); a
+  calendar meeting by at least half replaces its times (rounded to the nearest 30 min); a
   call without one becomes a meeting with no project. Existing drafts only
   pick this up when regenerated.
 - External info: `data/notes.md` holds free-text, dated notes (vacation,
