@@ -79,8 +79,14 @@ Suggestions are deliberately over-estimates that the user trims.
 
 ## AI step
 
-`ai.py` picks a task within the fixed project for each block (button "Suggest
-tasks (AI)" in the app, or `.venv/bin/python ai.py MONDAY [--dump]`). Evidence
+`ai.py` picks a task for each block, and a project (any list booked in the
+past year) for blocks without one. In the app: "AI: fill gaps" only touches
+blocks missing a project or task (fast, e.g. hand-added blocks), "AI: redo
+all" everything not set by hand; both end with a tidy pass (merge touching
+same-task blocks up to 5h, split longer ones), which also has its own "Tidy"
+button. From the shell: `.venv/bin/python ai.py MONDAY [--dump]`. The server
+imports `ai.py` lazily and caches it: restart it after changing `ai.py` or
+`suggest.py`. Evidence
 per block: the user's agent prompts with their repo/task directory, and GitHub
 activity with titles. Candidates: tasks booked in the last 120 days. Coherence
 window: tasks booked or drafted in the 2 weeks before are passed along so

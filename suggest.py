@@ -185,7 +185,8 @@ def clickup_history():
         t = e.get("task") or {}
         out.append(dict(start=s, end=s + timedelta(
             milliseconds=int(e["duration"])), task_id=t.get("id"),
-            task=t.get("name"), list_id=loc.get("list_id")))
+            task=t.get("name"), list_id=loc.get("list_id"),
+            list_name=loc.get("list_name")))
     return out
 
 

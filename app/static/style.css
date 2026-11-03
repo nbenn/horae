@@ -103,6 +103,7 @@ select, input {
 #ed-new { color: var(--accent); }
 #ed-time { font-weight: 600; }
 #ed-evidence { margin: 8px 0; }
+.row { display: flex; gap: 6px; flex-wrap: wrap; }
 
 table { width: 100%; border-collapse: collapse; margin-bottom: 10px; font-size: 13px; }
 td { padding: 2px 0; }

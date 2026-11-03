@@ -18,8 +18,10 @@
     </div>
     <span id="status"></span>
     <div class="actions">
-      <button id="regenerate">Regenerate</button>
-      <button id="ai">Suggest tasks (AI)</button>
+      <button id="regenerate" title="Rebuild the week from the raw data, discarding edits">Regenerate</button>
+      <button id="tidy" title="Merge touching blocks on the same task (up to 5h), split longer ones">Tidy</button>
+      <button id="ai-gaps" title="Let the AI fill in blocks without project or task">AI: fill gaps</button>
+      <button id="ai-all" title="Let the AI reassign every block you haven't set by hand">AI: redo all</button>
       <button id="submit" class="primary">Sign off &amp; submit</button>
     </div>
   </header>
@@ -36,9 +38,14 @@
           <input id="ed-task" list="ed-tasks" autocomplete="off" placeholder="pick or type a new task">
           <datalist id="ed-tasks"></datalist>
         </label>
-        <div id="ed-new" class="hint" hidden>A new task with this name will be created on submit.</div>
+        <div class="hint">Pick a task, type a new name, or paste a ClickUp task ID or link.</div>
+        <div id="ed-new" class="hint" hidden></div>
         <div id="ed-evidence" class="hint"></div>
-        <button id="ed-delete" class="danger">Delete block</button>
+        <div class="row">
+          <button id="ed-ai" title="Clear the task so 'AI: fill gaps' picks one">Let AI pick</button>
+          <button id="ed-split" title="Split into two blocks at the middle">Split</button>
+          <button id="ed-delete" class="danger">Delete</button>
+        </div>
       </section>
       <section>
         <h2>Week <span id="week-total"></span></h2>

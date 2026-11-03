@@ -67,15 +67,22 @@ or task directory they ran in; task directories like `rewrite-2-0` or
 reviews, commits with their titles). Activity in a block can overlap several
 streams; pick the dominant one.
 
+- `this_week_fixed` lists tasks other blocks of this week are already booked
+  on (set by the user or earlier passes). Reuse them where the work matches.
+- A block without a list (`list_id` null) needs a project too: pick one from
+  `projects` and return its id as `list_id`. For blocks that have a list,
+  return that same `list_id`.
+
 Return one entry per block id given. Use `task_id` for an existing task (from
-the candidate list of the block's list) or `new_task` for a new name, never
-both. Keep `reason` to one short sentence citing the evidence. In `summary`,
+the candidate list of the block's list, `previous_weeks` or `this_week_fixed`)
+or `new_task` for a new name, never both. Keep `reason` to one short sentence citing the evidence. In `summary`,
 describe the week's work streams in two or three sentences.
 """
 
 
 class Assignment(BaseModel):
     block_id: str
+    list_id: str
     task_id: str | None
     new_task: str | None
     reason: str
@@ -194,7 +201,19 @@ def previous_streams(monday, list_ids, weeks=COHERENCE_WEEKS):
     return out
 
 
-def build_request(draft):
+def needs_ai(b, scope):
+    """Blocks the AI may change. scope "gaps": only blocks missing a project
+    or task; "all": everything the user hasn't set by hand."""
+    if b.get("clickup_id") or b.get("task_source") == "user":
+        return False
+    missing = not b.get("list_id") or not (b.get("task_id") or b.get("task"))
+    if scope == "gaps":
+        return missing
+    # meetings that already map to a task (via booking history) stay as they are
+    return missing or not (b["kind"] == "meeting" and b.get("task_id"))
+
+
+def build_request(draft, scope="all"):
     monday = date.fromisoformat(draft["monday"])
     start = datetime.combine(monday, datetime.min.time(), suggest.TZ)
     projects = suggest.Projects("config/projects.toml")
@@ -203,26 +222,37 @@ def build_request(draft):
     lo, hi = start, start + timedelta(days=7)
     claude = sorted((e for e in events if lo <= e["t"] < hi), key=lambda e: e["t"])
     github = sorted((e for e in gh if lo <= e["t"] < hi), key=lambda e: e["t"])
-    # meetings that already map to a task (via booking history) stay as they are
-    blocks = [b for b in draft["blocks"]
-              if not b.get("clickup_id") and b.get("list_id")
-              and b.get("task_source") != "user"
-              and not (b["kind"] == "meeting" and b.get("task_id"))]
-    lists = {b["list_id"] for b in blocks}
+    blocks = [b for b in draft["blocks"] if needs_ai(b, scope)]
     names = {p["clickup_list"]: p["name"] for p in projects.p.values()}
+    # plus every list booked in the past year, so e.g. admin work has a home
+    for h in suggest.clickup_history():
+        if h["list_id"] and h["start"] >= start - timedelta(days=365):
+            names.setdefault(h["list_id"], h["list_name"])
+    lists = {b["list_id"] for b in blocks if b.get("list_id")}
+    if any(not b.get("list_id") for b in blocks):
+        lists |= set(names)  # the model has to pick a project for these
     cands = candidates(lists, start)
     items = []
     for b in sorted(blocks, key=lambda b: b["start"]):
         s = datetime.fromisoformat(b["start"].replace("Z", "+00:00")).astimezone(suggest.TZ)
         e = datetime.fromisoformat(b["end"].replace("Z", "+00:00")).astimezone(suggest.TZ)
         item = dict(id=b["id"], when=f"{s:%a %d.%m. %H:%M}-{e:%H:%M}",
-                    list=names.get(b["list_id"], b["list_id"]), list_id=b["list_id"],
-                    kind=b["kind"], current_task=b.get("task"))
+                    list=names.get(b.get("list_id"), b.get("list_id")),
+                    list_id=b.get("list_id"), kind=b["kind"],
+                    current_task=b.get("task"))
         if b["kind"] == "meeting":
             item["title"] = b.get("title")
         else:
             item.update(evidence(b, claude, github))
         items.append(item)
+    # tasks the rest of the week already uses, to stay consistent with them
+    fixed = Counter()
+    for b in draft["blocks"]:
+        if b not in blocks and b.get("task"):
+            fixed[(names.get(b.get("list_id"), b.get("list_id")), b.get("task_id"), b["task"])] += \
+                (ms(b["end"]) - ms(b["start"])) / 3600
+    week_tasks = [dict(list=l, task_id=t, task=n, hours=round(h, 1))
+                  for (l, t, n), h in fixed.most_common()]
     notes = [f"{n['start']}{'..' + str(n['end']) if n['end'] != n['start'] else ''}: {n['text']}"
              for n in suggest.read_notes()
              if lo.date() <= n["end"] and n["start"] < hi.date()]
@@ -233,6 +263,8 @@ def build_request(draft):
         week=f"{monday} - {monday + timedelta(days=6)}",
         notes=notes,
         previous_weeks=prev,
+        this_week_fixed=week_tasks,
+        projects=[dict(list_id=k, name=v) for k, v in names.items()],
         candidate_tasks={names.get(k, k) + f" ({k})": v for k, v in cands.items()},
         blocks=items)
     return blocks, payload
@@ -321,11 +353,11 @@ def call_cli(user):
     return Result.model_validate(out["structured_output"])
 
 
-def assign(draft):
+def assign(draft, scope="all"):
     """Run the AI step; returns (assignments by block id, summary)."""
-    blocks, payload = build_request(draft)
+    blocks, payload = build_request(draft, scope)
     if not blocks:
-        return {}, "nothing to assign"
+        return {}, None
     user = ("Assign a task to each block of this week.\n\n"
             + json.dumps(payload, indent=1, ensure_ascii=False))
     if key := keychain("synthetic-api-key"):
@@ -336,25 +368,30 @@ def assign(draft):
         result = call_cli(user)
     valid = {b["id"]: b for b in blocks}
     monday = date.fromisoformat(draft["monday"])
-    lists = {b["list_id"] for b in blocks}
+    projects = {p["list_id"] for p in payload["projects"]}
+    lists = projects | {b["list_id"] for b in blocks if b.get("list_id")}
     known = {(lst, t["id"]): t["name"]
              for lst, ts in candidates(lists, datetime.combine(
                  monday, datetime.min.time(), suggest.TZ)).items()
              for t in ts}
     known.update({(p["list_id"], p["task_id"]): p["task"]
                   for p in previous_streams(monday, lists) if p["task_id"]})
+    known.update({(b["list_id"], b["task_id"]): b["task"]
+                  for b in draft["blocks"] if b.get("task_id") and b.get("list_id")})
     out = {}
     for a in result.assignments:
         b = valid.get(a.block_id)
         if not b:
             continue
-        if a.task_id and (b["list_id"], a.task_id) in known:
-            out[a.block_id] = dict(task_id=a.task_id, task=known[(b["list_id"], a.task_id)],
-                                   reason=a.reason)
-        elif a.task_id == b.get("task_id") and b.get("task_id"):
-            out[a.block_id] = dict(task_id=b["task_id"], task=b["task"], reason=a.reason)
+        lst = b.get("list_id") or (a.list_id if a.list_id in projects else None)
+        if not lst:
+            continue
+        if a.task_id and (lst, a.task_id) in known:
+            out[a.block_id] = dict(list_id=lst, task_id=a.task_id,
+                                   task=known[(lst, a.task_id)], reason=a.reason)
         elif a.new_task:
-            out[a.block_id] = dict(task_id=None, task=a.new_task.strip(), reason=a.reason)
+            out[a.block_id] = dict(list_id=lst, task_id=None,
+                                   task=a.new_task.strip(), reason=a.reason)
     return out, result.summary
 
 
@@ -362,16 +399,19 @@ def apply(draft, assignments):
     for b in draft["blocks"]:
         a = assignments.get(b["id"])
         if a and not b.get("clickup_id") and b.get("task_source") != "user":
-            b["task_id"], b["task"] = a["task_id"], a["task"]
+            b["list_id"], b["task_id"], b["task"] = a["list_id"], a["task_id"], a["task"]
             b["task_source"] = "ai"
             b["ai_reason"] = a["reason"]
-    return merge_adjacent(draft)
+    return tidy(draft)
 
 
-def merge_adjacent(draft):
-    """Join touching work blocks booked on the same task. suggest.py splits
-    long stretches so parts can go to different tasks; once they share one,
-    the split has no purpose."""
+MAX_BLOCK_H = 5.0
+
+
+def tidy(draft, cap=MAX_BLOCK_H):
+    """Join touching work blocks on the same task as long as the result stays
+    within `cap` hours, and split work blocks longer than `cap` into equal
+    parts on the 30 minute grid. Submitted blocks are left alone."""
     def key(b):
         return (b.get("list_id"), b.get("task_id") or (b.get("task") or "").lower())
 
@@ -381,14 +421,32 @@ def merge_adjacent(draft):
         if (prev and b["kind"] == prev["kind"] == "work"
                 and not b.get("clickup_id") and not prev.get("clickup_id")
                 and key(b) == key(prev) and key(b)[1]
-                and ms(prev["end"]) == ms(b["start"])):
+                and ms(prev["end"]) == ms(b["start"])
+                and (ms(b["end"]) - ms(prev["start"])) / 3600 <= cap):
             prev["end"] = b["end"]
             prev["repos"] = list(dict.fromkeys(prev.get("repos", []) + b.get("repos", [])))[:3]
             if b.get("ai_reason") and b["ai_reason"] != prev.get("ai_reason"):
                 prev["ai_reason"] = f"{prev.get('ai_reason', '')} / {b['ai_reason']}".strip(" /")
         else:
             out.append(b)
-    draft["blocks"] = out
+    final = []
+    for b in out:
+        h = (ms(b["end"]) - ms(b["start"])) / 3600
+        if b["kind"] != "work" or b.get("clickup_id") or h <= cap:
+            final.append(b)
+            continue
+        slots = round(h * 2)
+        n = -(-slots // int(cap * 2))
+        sizes = [slots // n + (i < slots % n) for i in range(n)]
+        t = datetime.fromisoformat(b["start"].replace("Z", "+00:00"))
+        for i, k in enumerate(sizes):
+            part = dict(b, start=t.isoformat(),
+                        end=(t + timedelta(minutes=30 * k)).isoformat())
+            if i:
+                part["id"] = os.urandom(6).hex()
+            final.append(part)
+            t += timedelta(minutes=30 * k)
+    draft["blocks"] = final
     return draft
 
 

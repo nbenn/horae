@@ -133,9 +133,11 @@ const calendar = new FullCalendar.Calendar($("calendar"), {
       start: arg.start.toISOString(),
       end: arg.end.toISOString(),
       kind: "work",
-      list_id: last.list_id ?? state.projects[0]?.list_id ?? null,
-      task_id: last.task_id ?? null,
-      task: last.task ?? null,
+      // client of the last edit, task left to you or "AI: fill gaps"
+      list_id: last.list_id ?? null,
+      task_id: null,
+      task: null,
+      task_source: null,
       repos: [],
       why: "added by hand",
       clickup_id: null,
@@ -262,8 +264,9 @@ async function renderEditor() {
   const s = new Date(b.start), e = new Date(b.end);
   $("ed-time").textContent = `${s.toLocaleDateString([], { weekday: "short", day: "2-digit", month: "2-digit" })} ${fmtTime(s)}–${fmtTime(e)} (${fmtH(hours(b))})${b.clickup_id ? " · submitted" : ""}`;
   const sel = $("ed-project");
-  sel.innerHTML = `<option value="">— no project —</option>` +
-    state.projects.map((p) => `<option value="${p.list_id}">${esc(p.name)}</option>`).join("");
+  sel.innerHTML = `<option value="">— let AI pick —</option>` +
+    state.projects.map((p) => `<option value="${p.list_id}">${esc(p.name)}</option>`).join("") +
+    `<option value="__other">Other list (paste ID or link)…</option>`;
   sel.value = b.list_id || "";
   if (b.list_id && !project(b.list_id)) {
     sel.insertAdjacentHTML("beforeend", `<option value="${b.list_id}">${b.list_id}</option>`);
@@ -271,8 +274,10 @@ async function renderEditor() {
   }
   const inp = $("ed-task");
   if (document.activeElement !== inp) inp.value = b.task || "";
-  for (const el of [sel, inp, $("ed-delete")]) el.disabled = !!b.clickup_id;
+  for (const el of [sel, inp, $("ed-delete"), $("ed-ai"), $("ed-split")]) el.disabled = !!b.clickup_id;
+  $("ed-split").disabled ||= hours(b) < 1;
   $("ed-new").hidden = !(b.task && !b.task_id);
+  $("ed-new").textContent = `New task "${b.task}" will be created in ${project(b.list_id)?.name || "the chosen list"} on submit.`;
   $("ed-evidence").textContent = [b.ai_reason ? `AI: ${b.ai_reason}` : null, b.title,
     (b.repos || []).length ? `repos: ${b.repos.join(", ")}` : null, b.why]
     .filter(Boolean).join(" · ");
@@ -288,25 +293,83 @@ function select(id) {
 
 // --- editor events -------------------------------------------------------
 
-$("ed-project").addEventListener("change", (e) => {
+function addProject(listId, name) {
+  if (!project(listId)) state.projects.push({ list_id: listId, name, key: null });
+}
+
+$("ed-project").addEventListener("change", async (e) => {
   const b = block(state.selected);
-  b.list_id = e.target.value || null;
+  let listId = e.target.value || null;
+  if (listId === "__other") {
+    const ref = prompt("ClickUp list ID or link:");
+    listId = null;
+    if (ref) {
+      try {
+        const l = await api("GET", `/api/resolve?kind=list&ref=${encodeURIComponent(ref)}`);
+        addProject(l.list_id, l.name);
+        listId = l.list_id;
+      } catch (err) {
+        status(`could not find that list: ${err.message}`);
+      }
+    }
+    if (!listId) return render();
+  }
+  b.list_id = listId;
   b.task_id = null;
   b.task = null;
-  b.task_source = "user";
+  b.task_source = null; // project chosen, task still open for the AI
+  b.ai_reason = null;
   $("ed-task").value = "";
   state.last = { list_id: b.list_id, task_id: null, task: null };
   changed();
 });
 
-$("ed-task").addEventListener("input", async (e) => {
-  const b = block(state.selected);
-  const name = e.target.value.trim();
+async function setTask(b, name) {
   const match = (await tasksFor(b.list_id)).find((t) => t.name.trim().toLowerCase() === name.toLowerCase());
   b.task = match ? match.name : name || null;
   b.task_id = match ? match.id : null;
-  b.task_source = "user";
+  b.task_source = name ? "user" : null;
   state.last = { list_id: b.list_id, task_id: b.task_id, task: b.task };
+  changed();
+}
+
+$("ed-task").addEventListener("input", (e) => setTask(block(state.selected), e.target.value.trim()));
+
+// a pasted ClickUp task id or link is resolved once editing is done
+$("ed-task").addEventListener("change", async (e) => {
+  const b = block(state.selected);
+  const ref = e.target.value.trim();
+  const looksLikeId = /clickup\.com\/t\//.test(ref) || (/^#?[a-z0-9]{6,12}$/.test(ref) && /\d/.test(ref));
+  if (!looksLikeId || b.task_id) return;
+  try {
+    const t = await api("GET", `/api/resolve?kind=task&ref=${encodeURIComponent(ref)}`);
+    addProject(t.list_id, t.list_name);
+    b.list_id = t.list_id;
+    b.task_id = t.id;
+    b.task = t.name;
+    b.task_source = "user";
+    e.target.value = t.name;
+    state.last = { list_id: b.list_id, task_id: b.task_id, task: b.task };
+    changed();
+  } catch {
+    // not a task id after all: keep it as the name of a new task
+  }
+});
+
+$("ed-ai").addEventListener("click", () => {
+  const b = block(state.selected);
+  Object.assign(b, { task: null, task_id: null, task_source: null, ai_reason: null });
+  $("ed-task").value = "";
+  changed();
+});
+
+$("ed-split").addEventListener("click", () => {
+  const b = block(state.selected);
+  const s = new Date(b.start).getTime(), e = new Date(b.end).getTime();
+  const mid = s + Math.round((e - s) / 2 / 18e5) * 18e5; // middle, on the 30 minute grid
+  const other = { ...b, id: Math.random().toString(16).slice(2, 14), start: new Date(mid).toISOString() };
+  b.end = other.start;
+  state.draft.blocks.push(other);
   changed();
 });
 
@@ -363,24 +426,37 @@ $("regenerate").addEventListener("click", async () => {
   }
 });
 
-$("ai").addEventListener("click", async () => {
+async function serverPass(path, busy, done) {
   clearTimeout(saveTimer);
   await save();
-  const btn = $("ai");
-  btn.disabled = true;
-  status("asking the model for tasks… (takes a few minutes)");
+  const buttons = ["tidy", "ai-gaps", "ai-all", "regenerate", "submit"].map($);
+  buttons.forEach((b) => (b.disabled = true));
+  status(busy);
   try {
-    const res = await api("POST", `/api/ai?monday=${state.monday}`);
-    state.draft = res.draft;
-    for (const b of state.draft.blocks) if (b.list_id) delete state.tasks[b.list_id];
+    const res = await api("POST", `${path}?monday=${state.monday}`);
+    state.draft = res.draft || res;
+    if (state.selected && !block(state.selected)) state.selected = null;
     render();
-    status(`AI assigned tasks to ${res.assigned} block(s); blocks you edited by hand were kept`);
+    status(done(res));
   } catch (e) {
-    status(`AI step failed: ${e.message}`);
+    status(`failed: ${e.message}`);
   } finally {
-    btn.disabled = false;
+    buttons.forEach((b) => (b.disabled = false));
   }
-});
+}
+
+$("tidy").addEventListener("click", () =>
+  serverPass("/api/tidy", "tidying…", () => "merged touching blocks on the same task, split blocks over 5h"));
+
+for (const [id, scope] of [["ai-gaps", "gaps"], ["ai-all", "all"]]) {
+  $(id).addEventListener("click", () => {
+    const gaps = state.draft.blocks.filter((b) => !b.clickup_id && (!b.list_id || !(b.task_id || b.task))).length;
+    if (scope === "gaps" && !gaps) return status("no blocks without project or task");
+    serverPass(`/api/ai/${scope}`,
+      scope === "gaps" ? `asking the model about ${gaps} block(s)…` : "asking the model for tasks… (takes a few minutes)",
+      (res) => `AI assigned ${res.assigned} block(s); blocks you set by hand were kept`);
+  });
+}
 
 $("submit").addEventListener("click", async () => {
   const todo = state.draft.blocks.filter((b) => !b.clickup_id);

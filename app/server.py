@@ -9,6 +9,7 @@ Usage: python3 app/server.py [PORT]   (default 8790, binds to 127.0.0.1)
 import copy
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -196,19 +197,41 @@ def update_blocks(monday, blocks):
         return d
 
 
-def ai_tasks(monday):
+def ai_tasks(monday, scope):
     import ai  # needs the venv (pydantic, anthropic)
     with LOCK:
         d = json.load(open(draft_path(monday)))
-    assignments, summary = ai.assign(d)  # slow; don't hold the lock
+    assignments, summary = ai.assign(d, scope)  # slow; don't hold the lock
     with LOCK:
         d = json.load(open(draft_path(monday)))
         ai.apply(d, assignments)
-        d["ai_summary"] = summary
-        # the AI's version of the suggestion, before any later edits
-        d["suggested_ai"] = copy.deepcopy(d["blocks"])
+        if scope == "all" and summary:
+            d["ai_summary"] = summary
+            # the AI's version of the suggestion, before any later edits
+            d["suggested_ai"] = copy.deepcopy(d["blocks"])
         save_draft(monday, d)
     return dict(draft=d, assigned=len(assignments), summary=summary)
+
+
+def tidy(monday):
+    import ai
+    with LOCK:
+        d = ai.tidy(json.load(open(draft_path(monday))))
+        save_draft(monday, d)
+        return d
+
+
+def resolve(kind, ref):
+    """ClickUp task or list from an id or a pasted URL."""
+    ref = ref.strip().rstrip("/")
+    if kind == "task":
+        m = re.search(r"/t/(?:\d+/)?([a-z0-9]+)$", ref) or re.fullmatch(r"#?([a-z0-9]+)", ref)
+        t = clickup("GET", f"/task/{m.group(1) if m else ref}")
+        return dict(id=t["id"], name=t["name"], list_id=t["list"]["id"],
+                    list_name=t["list"]["name"])
+    m = re.search(r"/li/(\d+)", ref) or re.search(r"(\d{6,})", ref)
+    lst = clickup("GET", f"/list/{m.group(1) if m else ref}")
+    return dict(list_id=lst["id"], name=lst["name"])
 
 
 def record_feedback(d):
@@ -296,8 +319,12 @@ class Handler(SimpleHTTPRequestHandler):
             return load_draft(monday, regenerate=True)
         if method == "PUT" and p == "/api/week":
             return update_blocks(monday, self.body()["blocks"])
-        if method == "POST" and p == "/api/ai":
-            return ai_tasks(monday)
+        if method == "POST" and p in ("/api/ai/gaps", "/api/ai/all"):
+            return ai_tasks(monday, p.rsplit("/", 1)[1])
+        if method == "POST" and p == "/api/tidy":
+            return tidy(monday)
+        if method == "GET" and p == "/api/resolve":
+            return resolve(q["kind"], q["ref"])
         if method == "POST" and p == "/api/submit":
             return submit(monday)
         return None
