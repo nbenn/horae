@@ -58,6 +58,13 @@ ClickUp (the basis for client billing).
   `recurring-ical-events`). Out-of-office all-day events (e.g. "Vacation
   (OOO)") override everything else on those days, including recurring meetings
   that still show as accepted.
+- Zoom: no API access assumed. Instead the
+  user exports Reports -> Usage as CSV per month into `data/raw/zoom/` (only
+  meetings the user hosted; times in Europe/Zurich). `suggest.zoom_meetings()`
+  reads them, skipping solo calls and calls under 5 min. A call overlapping a
+  calendar meeting by at least half replaces its times (rounded to 5 min); a
+  call without one becomes a meeting with no project. Existing drafts only
+  pick this up when regenerated.
 - External info: `data/notes.md` holds free-text, dated notes (vacation,
   offline work, meetings not in the calendar, corrections). They are passed to
   the suggestion step and take precedence over collected activity. The web app

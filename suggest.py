@@ -11,6 +11,7 @@ event) and meant to be refined by an AI step later.
 Usage: python3 suggest.py MONDAY  (YYYY-MM-DD)
 """
 
+import csv
 import glob
 import gzip
 import json
@@ -414,7 +415,62 @@ def cancelled(ev, notes):
     return ev.get("status") == "cancelled"
 
 
-def suggest_day(day, events, cal, notes, projects, mhist, tasks, off):
+def zoom_meetings(min_minutes=5):
+    """Hosted Zoom meetings from the portal's usage export (Reports -> Usage
+    -> Export, saved to data/raw/zoom/*.csv). Times in the export are in the
+    profile's timezone (Europe/Zurich). Calls alone or shorter than
+    `min_minutes` are skipped."""
+    seen, out = set(), []
+    for f in sorted(glob.glob("data/raw/zoom/*.csv")):
+        with open(f, newline="", encoding="utf-8-sig") as fh:
+            for r in csv.DictReader(fh):
+                try:
+                    s = datetime.strptime(r["Start time"], "%m/%d/%Y %I:%M:%S %p").replace(tzinfo=TZ)
+                    e = datetime.strptime(r["End time"], "%m/%d/%Y %I:%M:%S %p").replace(tzinfo=TZ)
+                    n = int(r["Participants"])
+                except (KeyError, ValueError):
+                    continue
+                if n < 2 or e - s < timedelta(minutes=min_minutes) or s in seen:
+                    continue
+                seen.add(s)
+                out.append(dict(start=s, end=e, topic=r.get("Topic", ""), participants=n))
+    return out
+
+
+def round5(t):
+    base = t.replace(second=0, microsecond=0)
+    return base + timedelta(minutes=5 * round((base.minute + t.second / 60) / 5) - base.minute)
+
+
+def apply_zoom(day, blocks, zoom, flags):
+    """Zoom knows when calls actually happened. A call overlapping a calendar
+    meeting by at least half of the shorter of the two replaces that
+    meeting's times; a call without one becomes a meeting of its own, project
+    left open. Times are rounded to 5 minutes."""
+    for z in zoom:
+        if z["start"].date() != day:
+            continue
+        s, e = round5(z["start"]), round5(z["end"])
+        best, best_ov = None, timedelta(0)
+        for b in blocks:
+            ov = min(b["end"], z["end"]) - max(b["start"], z["start"])
+            if ov > best_ov:
+                best, best_ov = b, ov
+        shorter = min(z["end"] - z["start"], best["end"] - best["start"]) if best else None
+        if best and best_ov >= shorter / 2:
+            if (best["start"], best["end"]) != (s, e):
+                flags.append(f"'{best['title']}' {best['start']:%H:%M}-{best['end']:%H:%M} "
+                             f"took {s:%H:%M}-{e:%H:%M} according to Zoom")
+            best.update(start=s, end=e, why=f"{best['why']}; actual times from Zoom")
+        else:
+            title = f"Zoom call ({z['participants']} participants)"
+            blocks.append(dict(start=s, end=e, kind="meeting", title=title,
+                               project=None, list_id=None, task_id=None, task=None,
+                               why=f"Zoom call not in the calendar ({z['topic']})"))
+            flags.append(f"Zoom call {s:%H:%M}-{e:%H:%M} isn't in the calendar")
+
+
+def suggest_day(day, events, cal, notes, projects, mhist, tasks, off, zoom=()):
     flags = []
     if day in off:
         return dict(date=day.isoformat(), off=off[day], blocks=[], flags=[])
@@ -448,6 +504,8 @@ def suggest_day(day, events, cal, notes, projects, mhist, tasks, off):
             b.update(project=None, list_id=None, task_id=None, task=None,
                      why="unknown meeting")
         blocks.append(b)
+    apply_zoom(day, blocks, zoom, flags)
+    meetings = [(b["start"], b["end"]) for b in blocks]
     # work
     bins = activity_bins(events, day)
     act = Counter()
@@ -509,7 +567,8 @@ def build(monday):
                             [h for h in hist if h["start"] < start])
     tasks = recent_tasks(hist, start)
     off = ooo_days(cal, notes, days)
-    return [suggest_day(d, events, cal, notes, projects, mhist, tasks, off)
+    zoom = zoom_meetings()
+    return [suggest_day(d, events, cal, notes, projects, mhist, tasks, off, zoom)
             for d in days]
 
 
