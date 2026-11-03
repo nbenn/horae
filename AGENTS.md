@@ -90,7 +90,8 @@ choice within a project is heuristic and meant to be refined by an AI step.
 the UI changes it ("Regenerate" rebuilds it, discarding edits). Existing
 ClickUp entries of the week are shown read-only. "Sign off & submit" creates
 missing tasks and the time entries in ClickUp and records their ids in the
-draft; submitted blocks are locked. Never trigger submission yourself: it
+draft; submitted blocks are locked, and so are all days of the week (a day can
+be unlocked again to add something and submit once more). Never trigger submission yourself: it
 writes to the user's ClickUp account and is only done by the user from the UI.
 Suggestions are deliberately over-estimates that the user trims.
 

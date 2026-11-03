@@ -336,6 +336,9 @@ def submit(monday):
                     assignee=int(USER)))
                 b["clickup_id"] = str(res["data"]["id"])
                 created += 1
+            # signed off: the whole week is locked (a day can be unlocked
+            # again to add something and submit once more)
+            d["locked_days"] = [(monday + timedelta(days=i)).isoformat() for i in range(7)]
         finally:
             # persist progress even if a request failed midway
             if created:

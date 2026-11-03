@@ -693,7 +693,8 @@ $("submit").addEventListener("click", async () => {
   const lines = [...byProject.entries()].map(([l, h]) => `  ${project(l)?.name || l}: ${fmtH(h)}`);
   const msg = `Create ${todo.length} time entries in ClickUp for ${state.monday} – ${addDays(state.monday, 6)}?\n\n` +
     lines.join("\n") +
-    (newTasks.size ? `\n\nNew tasks to create:\n  ${[...newTasks].join("\n  ")}` : "");
+    (newTasks.size ? `\n\nNew tasks to create:\n  ${[...newTasks].join("\n  ")}` : "") +
+    "\n\nAll days of the week will be locked afterwards.";
   if (!confirm(msg)) return;
   clearTimeout(saveTimer);
   await save();
