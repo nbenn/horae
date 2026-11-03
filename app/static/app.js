@@ -123,6 +123,11 @@ const calendar = new FullCalendar.Calendar($("calendar"), {
   slotLabelFormat: { hour: "2-digit", minute: "2-digit", hour12: false },
   eventTimeFormat: { hour: "2-digit", minute: "2-digit", hour12: false },
   nowIndicator: true,
+  // the default minimum event height is taller than 15 minutes, which makes
+  // FullCalendar draw a short block next to the one touching it as if they
+  // overlapped
+  eventMinHeight: 4,
+  eventShortHeight: 20,
   editable: true,
   selectable: true,
   selectMirror: true,

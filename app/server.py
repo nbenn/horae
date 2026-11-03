@@ -166,18 +166,37 @@ def frozen(d, b):
     return bool(b.get("clickup_id")) or suggest.block_day(b) in set(d.get("locked_days", []))
 
 
+def read_draft(monday):
+    """Every read of a draft goes through here. A draft violating the
+    invariants (written by an older version, or edited by hand) is repaired
+    with the same overlap rule the passes use, flagged and stored again."""
+    with open(draft_path(monday)) as f:
+        d = json.load(f)
+    try:
+        check_invariants(d)
+    except RuntimeError:
+        locked = set(d.get("locked_days", []))
+        blocks = [b for b in d["blocks"] if ms(b["end"]) > ms(b["start"])]
+        d["blocks"] = []
+        for day in d["days"]:
+            flags = []
+            d["blocks"] += suggest.resolve_overlaps(
+                [b for b in blocks if suggest.block_day(b) == day["date"]], flags, locked)
+            day["flags"] = [f"repaired: {f}" for f in flags] + day["flags"]
+        save_draft(monday, d)
+    return d
+
+
 def load_draft(monday, regenerate=False):
     path = draft_path(monday)
     with LOCK:
         if os.path.exists(path) and not regenerate:
-            with open(path) as f:
-                return json.load(f)
+            return read_draft(monday)
         d = new_draft(monday)
         if regenerate and os.path.exists(path):
             # rebuild only what isn't frozen: locked days and submitted
             # blocks are carried over unchanged
-            with open(path) as f:
-                old = json.load(f)
+            old = read_draft(monday)
             locked = set(old.get("locked_days", []))
             keep = [b for b in old["blocks"] if frozen(old, b)]
             keep_days = {suggest.block_day(b) for b in keep} | locked
@@ -214,7 +233,7 @@ def save_draft(monday, d):
 
 def update_blocks(monday, blocks):
     with LOCK:
-        d = json.load(open(draft_path(monday)))
+        d = read_draft(monday)
         locked = set(d.get("locked_days", []))
         # frozen blocks stay as stored; incoming changes to them, and new or
         # moved blocks landing on a locked day, are ignored
@@ -229,7 +248,7 @@ def update_blocks(monday, blocks):
 
 def set_lock(monday, day, lock):
     with LOCK:
-        d = json.load(open(draft_path(monday)))
+        d = read_draft(monday)
         days = set(d.get("locked_days", []))
         (days.add if lock else days.discard)(day)
         d["locked_days"] = sorted(days)
@@ -240,10 +259,10 @@ def set_lock(monday, day, lock):
 def ai_tasks(monday, scope):
     import ai  # needs the venv (pydantic, anthropic)
     with LOCK:
-        d = json.load(open(draft_path(monday)))
+        d = read_draft(monday)
     assignments, summary = ai.assign(d, scope)  # slow; don't hold the lock
     with LOCK:
-        d = json.load(open(draft_path(monday)))
+        d = read_draft(monday)
         ai.apply(d, assignments)
         if scope == "all" and summary:
             d["ai_summary"] = summary
@@ -256,7 +275,7 @@ def ai_tasks(monday, scope):
 def tidy(monday):
     import ai
     with LOCK:
-        d = ai.tidy(json.load(open(draft_path(monday))))
+        d = ai.tidy(read_draft(monday))
         save_draft(monday, d)
         return d
 
@@ -287,7 +306,7 @@ def record_feedback(d):
 
 def submit(monday):
     with LOCK:
-        d = json.load(open(draft_path(monday)))
+        d = read_draft(monday)
         todo = [b for b in d["blocks"] if not b.get("clickup_id")]
         bad = [b for b in todo if not b.get("list_id") or not (b.get("task_id") or b.get("task"))]
         if bad:
