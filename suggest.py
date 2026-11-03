@@ -25,11 +25,15 @@ from datetime import date, datetime, timedelta
 from fnmatch import fnmatch
 from zoneinfo import ZoneInfo
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "collectors"))
+import activitywatch  # noqa: E402
+
 TZ = ZoneInfo("Europe/Zurich")
 BIN = timedelta(minutes=5)
 FILL_GAP = timedelta(minutes=15)   # gaps up to this count as active
 SPAN_GAP = timedelta(minutes=30)   # active bins closer than this form one span
 SLOT = timedelta(minutes=30)
+DESK_GAP = timedelta(minutes=10)   # away periods up to this don't end a desk session
 MAX_BLOCK = 2.5                    # hours
 OOO_WORDS = ("vacation", "ooo", "out of office", "sick", "holiday", "off")
 
@@ -267,6 +271,50 @@ def spans(times, gap):
     return out
 
 
+def desk_sessions(day):
+    """Desk sessions of `day` from ActivityWatch's AFK stream: times the
+    desktop was in use, joined across short breaks, and the time span the
+    watcher covered that day. None when there is no data for the day (watcher
+    not running, or ActivityWatch not installed)."""
+    lo = datetime.combine(day, datetime.min.time(), TZ)
+    try:
+        cov = activitywatch.coverage(lo, lo + timedelta(days=1))
+        if not cov:
+            return None
+        act = activitywatch.active(lo, lo + timedelta(days=1), DESK_GAP)
+    except Exception:
+        return None
+    loc = lambda iv: [(s.astimezone(TZ), e.astimezone(TZ)) for s, e in iv]
+    return dict(sessions=loc(act), covered=loc([cov])[0])
+
+
+def desk_bins(bins, desk, flags):
+    """Restrict work time to desk sessions where there is desktop data.
+
+    Within the span the watcher covered, a desk session counts as work if it has activity evidence (agent prompts,
+    GitHub) within SPAN_GAP; all of it is then work, each bin attributed like
+    the nearest evidence bin. Evidence outside desk sessions (agents running
+    on their own) is dropped, sessions without evidence are flagged."""
+    if not desk:
+        return bins
+    ev = sorted(bins)
+    c0, c1 = desk["covered"]
+    lo = datetime.combine(c0.date(), datetime.min.time(), TZ)
+    out = {t: c for t, c in bins.items() if t + BIN <= c0 or t >= c1}
+    for s, e in desk["sessions"]:
+        near = [t for t in ev if s - SPAN_GAP <= t < e + SPAN_GAP]
+        if not near:
+            if e - s >= SLOT:
+                flags.append(f"desk time without work signals "
+                             f"{s:%H:%M}–{e:%H:%M} ({hours(e - s):.1f}h)")
+            continue
+        t = lo + BIN * ((s - lo) // BIN)
+        while t < e:
+            out[t] = bins.get(t) or bins[min(near, key=lambda x: abs(x - t))]
+            t += BIN
+    return out
+
+
 def subtract(span, cuts):
     segs = [span]
     for a, b in cuts:
@@ -480,7 +528,7 @@ def apply_zoom(day, blocks, zoom, flags):
             flags.append(f"Zoom call {s:%H:%M}-{e:%H:%M} isn't in the calendar")
 
 
-def suggest_day(day, events, cal, notes, projects, mhist, tasks, off, zoom=()):
+def suggest_day(day, events, cal, notes, projects, mhist, tasks, off, zoom=(), desk=None):
     flags = []
     if day in off:
         return dict(date=day.isoformat(), off=off[day], blocks=[], flags=[])
@@ -521,7 +569,8 @@ def suggest_day(day, events, cal, notes, projects, mhist, tasks, off, zoom=()):
     blocks = resolve_overlaps(blocks, flags)
     meetings = [(b["start"], b["end"]) for b in blocks]
     # work
-    bins = activity_bins(events, day)
+    evidence = activity_bins(events, day)
+    bins = desk_bins(evidence, desk, flags)
     act = Counter()
     for c in bins.values():
         for (pid, _), w in c.items():
@@ -565,7 +614,9 @@ def suggest_day(day, events, cal, notes, projects, mhist, tasks, off, zoom=()):
             flags.append(f"note: {n['text']}")
     return dict(date=day.isoformat(), blocks=blocks, flags=flags,
                 activity_hours={str(k): round(v, 2) for k, v in act.items()},
-                activity=spans(bins, BIN))
+                activity=spans(evidence, BIN),
+                desk_hours=round(sum(hours(e - s) for s, e in desk["sessions"]), 2)
+                if desk else None)
 
 
 def build(monday):
@@ -582,7 +633,8 @@ def build(monday):
     tasks = recent_tasks(hist, start)
     off = ooo_days(cal, notes, days)
     zoom = zoom_meetings()
-    return [suggest_day(d, events, cal, notes, projects, mhist, tasks, off, zoom)
+    return [suggest_day(d, events, cal, notes, projects, mhist, tasks, off, zoom,
+                        desk_sessions(d))
             for d in days]
 
 

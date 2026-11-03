@@ -77,7 +77,8 @@
       </section>
       <p class="hint">Drag to move, drag edges to resize, select an empty range to add a block,
         click a block to edit it, Delete removes the selected block. Grey: already in ClickUp.
-        Shaded: recorded activity.</p>
+        Shaded: recorded activity. Bar at the left of each day: desktop in use
+        (green: booked, orange: nothing booked); click it for details.</p>
     </aside>
   </main>
   <!-- dialogs, busy overlay and toasts are drawn in the page: native
@@ -97,6 +98,11 @@
     <div class="dialog busy"><div class="spinner"></div><span id="busy-text"></span></div>
   </div>
   <div id="toasts"></div>
+  <div id="desk-pop" class="dialog" hidden>
+    <div class="row desk-head"><h3>Desktop activity</h3><button id="desk-close" title="Close">✕</button></div>
+    <div id="desk-time" class="hint"></div>
+    <div id="desk-body"></div>
+  </div>
   <script src="app.js"></script>
 </body>
 </html>

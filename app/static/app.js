@@ -7,6 +7,7 @@ const state = {
   monday: null,       // "YYYY-MM-DD"
   draft: null,
   existing: [],
+  desk: [],           // per day: {date, covered, sessions} from ActivityWatch
   projects: [],
   tasks: {},          // list_id -> [{id, name, recent}]
   selected: null,     // block id
@@ -198,7 +199,10 @@ const calendar = new FullCalendar.Calendar($("calendar"), {
   selectable: true,
   selectMirror: true,
   selectMinDistance: 10, // a plain click must not create a block, only a drag
-  dateClick: () => { if (state.selected) select(null); },
+  dateClick: (arg) => {
+    if (arg.jsEvent.target.closest(".desk")) return; // handled by the desk bar
+    if (state.selected) select(null);
+  },
   // entries must never overlap; the shaded activity in the background doesn't count
   eventOverlap: (still) => still.display === "background",
   selectOverlap: (ev) => ev.display === "background",
@@ -210,6 +214,10 @@ const calendar = new FullCalendar.Calendar($("calendar"), {
   dayHeaderContent: (arg) => dayHeader(arg.date),
   eventContent: (arg) => eventContent(arg.event),
   eventClassNames: (arg) => arg.event.extendedProps.classes || [],
+  eventDidMount: (arg) => {
+    const p = arg.event.extendedProps;
+    if (p.desk) arg.el.addEventListener("click", (e) => showDesk(p.desk, e));
+  },
   eventClick: (arg) => {
     if (arg.event.extendedProps.blockId) select(arg.event.extendedProps.blockId);
   },
@@ -287,6 +295,7 @@ function events() {
       out.push({ start: s, end: e, display: "background", color: getComputedStyle(document.documentElement).getPropertyValue("--activity") });
     }
   }
+  out.push(...deskEvents());
   for (const e of state.existing) {
     if (submitted.has(e.id)) continue;
     out.push({
@@ -309,6 +318,62 @@ function events() {
   }
   return out;
 }
+
+// desk sessions as a bar at the left edge of each day, split into the parts
+// covered by a block and the ones nothing is booked for
+function deskEvents() {
+  const out = [];
+  const booked = state.draft.blocks.map((b) => [new Date(b.start), new Date(b.end)]);
+  for (const d of state.desk) {
+    for (const [s, e] of d.sessions) {
+      const S = new Date(s), E = new Date(e);
+      const cuts = [S, E];
+      for (const [a, b] of booked) for (const t of [a, b]) if (t > S && t < E) cuts.push(t);
+      cuts.sort((a, b) => a - b);
+      for (let i = 0; i + 1 < cuts.length; i++) {
+        const [a, b] = [cuts[i], cuts[i + 1]];
+        if (b - a < 1000) continue;
+        const inBlock = booked.some(([x, y]) => x <= a && b <= y);
+        out.push({
+          start: a, end: b, display: "background",
+          extendedProps: { desk: { start: s, end: e }, classes: ["desk", inBlock ? "booked" : "unbooked"] },
+        });
+      }
+    }
+  }
+  return out;
+}
+
+async function showDesk(sess, ev) {
+  ev.stopPropagation();
+  const pop = $("desk-pop");
+  const S = new Date(sess.start), E = new Date(sess.end);
+  const fmt = (sec) => (sec >= 3600 ? `${Math.floor(sec / 3600)}h ${Math.round((sec % 3600) / 60)}m` : `${Math.max(1, Math.round(sec / 60))}m`);
+  const total = (E - S) / 1000;
+  $("desk-time").textContent = `${hhmm(S)} – ${hhmm(E)} · ${fmt(total)}`;
+  $("desk-body").innerHTML = '<div class="hint">loading…</div>';
+  pop.hidden = false;
+  const r = pop.getBoundingClientRect();
+  pop.style.left = `${Math.min(ev.clientX + 12, innerWidth - r.width - 8)}px`;
+  pop.style.top = `${Math.max(8, Math.min(ev.clientY - 20, innerHeight - r.height - 8))}px`;
+  try {
+    const d = await api("GET", `/api/desk/detail?start=${encodeURIComponent(sess.start)}&end=${encodeURIComponent(sess.end)}`);
+    const apps = d.apps.filter((a) => a.seconds >= 30);
+    $("desk-body").innerHTML =
+      `<div class="desk-row"><span>Active</span><span>${fmt(d.active_seconds)} (${Math.round((100 * d.active_seconds) / total)}%)</span></div>` +
+      apps.map((a) => `<details><summary class="desk-row"><span>${esc(a.app)}</span><span>${fmt(a.seconds)}</span></summary>` +
+        a.titles.filter((t) => t.seconds >= 30).map((t) =>
+          `<div class="desk-row sub"><span>${esc(t.title || "(no title)")}</span><span>${fmt(t.seconds)}</span></div>`).join("") +
+        "</details>").join("") || '<div class="hint">no window data</div>';
+  } catch (e) {
+    $("desk-body").innerHTML = `<div class="hint">${esc(e.message)}</div>`;
+  }
+}
+
+$("desk-close").addEventListener("click", () => { $("desk-pop").hidden = true; });
+document.addEventListener("mousedown", (e) => {
+  if (!$("desk-pop").hidden && !e.target.closest("#desk-pop, .desk")) $("desk-pop").hidden = true;
+});
 
 // --- rendering ---------------------------------------------------------------
 
@@ -666,7 +731,7 @@ $("ed-delete").addEventListener("click", deleteSelected);
 document.addEventListener("keydown", (e) => {
   if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
   if (e.key === "Delete" || e.key === "Backspace") deleteSelected();
-  if (e.key === "Escape") select(null);
+  if (e.key === "Escape") { $("desk-pop").hidden = true; select(null); }
 });
 
 // --- week navigation and actions ------------------------------------------
@@ -680,11 +745,16 @@ async function load(monday) {
   try {
     state.draft = await api("GET", `/api/week?monday=${monday}`);
     state.existing = [];
+    state.desk = [];
+    $("desk-pop").hidden = true;
     render();
     status(state.draft.submitted ? `submitted ${state.draft.submitted.slice(0, 10)}` : "draft");
     api("GET", `/api/existing?monday=${monday}`)
       .then((x) => { if (state.monday === monday) { state.existing = x; render(); } })
       .catch((e) => status(`could not load ClickUp entries: ${e.message}`));
+    api("GET", `/api/desk?monday=${monday}`)
+      .then((x) => { if (state.monday === monday) { state.desk = x; render(); } })
+      .catch(() => {}); // no ActivityWatch: no desk bar
   } catch (e) {
     status(`failed: ${e.message}`);
   }

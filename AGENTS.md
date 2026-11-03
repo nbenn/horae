@@ -6,7 +6,7 @@ ClickUp (the basis for client billing).
 ## Idea
 
 - Collect raw activity signals (GitHub activity, chat/agent transcripts,
-  calendar, later ActivityWatch) and turn them into suggested time blocks.
+  calendar, Zoom, ActivityWatch) and turn them into suggested time blocks.
 - Suggestions may be produced by an AI step; they don't need to be fully
   deterministic.
 - Show suggestions in a week-view web app where blocks can be dragged, resized,
@@ -65,6 +65,13 @@ ClickUp (the basis for client billing).
   calendar meeting by at least half replaces its times; a
   call without one becomes a meeting with no project. Existing drafts only
   pick this up when regenerated.
+- Desktop activity: ActivityWatch runs on the Mac (`aw-watcher-afk`,
+  `aw-watcher-window`, server on 127.0.0.1:5600). `collectors/activitywatch.py`
+  reads it live and falls back to snapshots in `data/raw/aw/` (written by
+  `python3 collectors/activitywatch.py FROM TO`). The AFK stream (desktop in
+  use or not) feeds the suggestions; window titles are only shown locally in
+  the app's drill-down and must never be sent to an LLM. There is no data
+  between 2026-09-12 and 2026-11-03 (the watcher wasn't running).
 - External info: `data/notes.md` holds free-text, dated notes (vacation,
   offline work, meetings not in the calendar, corrections). They are passed to
   the suggestion step and take precedence over collected activity. The web app
@@ -77,7 +84,9 @@ ClickUp (the basis for client billing).
 (refresh it with the collectors first, including `collectors/clickup.py` for
 booking history) and writes `data/suggestions/<monday>.json`. It is a
 deterministic first pass: working time from activity spans (Claude + GitHub,
-gaps <= 30m), calendar (and Zoom) meetings snapped to the half-hour grid, carved out and mapped via past bookings of the
+gaps <= 30m), restricted to desk sessions where ActivityWatch covered the day
+(a session with work evidence within 30m counts in full, evidence while the
+desktop was idle is dropped, sessions without evidence are flagged), calendar (and Zoom) meetings snapped to the half-hour grid, carved out and mapped via past bookings of the
 same title, short blocks folded into neighbours, long ones split at 2.5h. Task
 choice within a project is heuristic and meant to be refined by an AI step.
 
@@ -93,7 +102,10 @@ missing tasks and the time entries in ClickUp and records their ids in the
 draft; submitted blocks are locked, and so are all days of the week (a day can
 be unlocked again to add something and submit once more). Never trigger submission yourself: it
 writes to the user's ClickUp account and is only done by the user from the UI.
-Suggestions are deliberately over-estimates that the user trims.
+Suggestions are deliberately over-estimates that the user trims. A bar at the
+left of each day shows desk sessions from ActivityWatch (green where a block
+covers them, orange where nothing is booked); clicking it shows time per app
+and window title.
 
 ## AI step
 

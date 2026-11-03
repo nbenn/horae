@@ -80,6 +80,27 @@ def existing_entries(monday):
 
 # --- projects and tasks ---------------------------------------------------
 
+# --- desktop activity (ActivityWatch; stays local, never sent to an LLM) ----
+
+def desk(monday):
+    """Per day: desk sessions (short breaks joined) and the watched span."""
+    aw = suggest.activitywatch
+    lo, _ = week_bounds(monday)
+    out = []
+    for i in range(7):
+        s = lo + timedelta(days=i)
+        cov = aw.coverage(s, s + timedelta(days=1))
+        act = aw.active(s, s + timedelta(days=1), timedelta(minutes=5)) if cov else []
+        out.append(dict(date=s.date().isoformat(),
+                        covered=[t.isoformat() for t in cov] if cov else None,
+                        sessions=[[a.isoformat(), b.isoformat()] for a, b in act]))
+    return out
+
+
+def desk_detail(start, end):
+    return suggest.activitywatch.detail(datetime.fromisoformat(start), datetime.fromisoformat(end))
+
+
 def history():
     with open("data/raw/clickup/entries.json") as f:
         return json.load(f)
@@ -414,6 +435,10 @@ class Handler(SimpleHTTPRequestHandler):
             return load_draft(monday)
         if method == "GET" and p == "/api/existing":
             return existing_entries(monday)
+        if method == "GET" and p == "/api/desk":
+            return desk(monday)
+        if method == "GET" and p == "/api/desk/detail":
+            return desk_detail(q["start"], q["end"])
         if method == "GET" and p == "/api/notes":
             return dict(text=open("data/notes.md").read())
         if method == "POST" and p == "/api/regenerate":
