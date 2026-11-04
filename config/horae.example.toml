@@ -8,17 +8,28 @@ data_dir = "data"
 type = "clickup"
 team = "1234567"            # workspace id
 user = "12345678"           # your user id
-token_keychain = "clickup-api-token"
+token_secret = "clickup-api-token"
 
 [storage]
 type = "json"
 
+# Where secrets come from; the options ending in _secret below name them.
+# keychain: the macOS Keychain (default on macOS).
+# command:  any secret manager with a CLI, for example
+#             command = ["pass", "show", "horae/{name}"]
+#             command = ["secret-tool", "lookup", "service", "{name}"]
+#             command = ["op", "read", "op://Private/{name}/credential"]
+# env:      HORAE_SECRET_CLICKUP_API_TOKEN etc. (default elsewhere); meant for
+#           containers and CI, as subprocesses inherit the variables.
+[secrets]
+type = "keychain"
+
 # Model backends for the AI step, tried in this order: synthetic.new, the
-# Anthropic API, the `claude` CLI. Keys are read from the Keychain.
+# Anthropic API, the `claude` CLI.
 [ai]
-synthetic_keychain = "synthetic-api-key"
+synthetic_secret = "synthetic-api-key"
 synthetic_model = "syn:large:text"
-anthropic_keychain = "anthropic-api-key"
+anthropic_secret = "anthropic-api-key"
 model = "claude-opus-5-5"
 
 # Data sources, in the order they are consulted. `type` is a built-in name or
@@ -35,7 +46,7 @@ login = "octocat"
 [sources.gcal]
 type = "gcal"
 email = "me@example.com"
-url_keychain = "google-calendar-ical-url"
+url_secret = "google-calendar-ical-url"
 
 [sources.zoom]
 type = "zoom"

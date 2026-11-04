@@ -58,6 +58,9 @@ user = "2"
 [storage]
 type = "json"
 
+[secrets]
+type = "env"
+
 [sources.claude]
 type = "claude"
 root = "/work"
@@ -69,7 +72,7 @@ login = "octocat"
 [sources.gcal]
 type = "gcal"
 email = "me@example.com"
-url_keychain = "unused"
+url_secret = "unused"
 
 [sources.zoom]
 type = "zoom"

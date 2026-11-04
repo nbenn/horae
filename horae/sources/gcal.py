@@ -6,8 +6,8 @@ my_status, organizer_domain, attendee_domains, n_attendees, video. Needs the
 packages icalendar and recurring-ical-events.
 
 Options:
-  email         your address, to find your own response to invitations
-  url_keychain  Keychain service holding the secret iCal URL
+  email       your address, to find your own response to invitations
+  url_secret  name of the secret holding the iCal URL
 """
 
 import glob
@@ -19,7 +19,7 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 
 from ..blocks import TZ
-from ..config import keychain
+from ..secrets import require
 from . import Source
 
 
@@ -75,7 +75,7 @@ class GoogleCalendar(Source):
     def collect(self, frm, to):
         import icalendar
         import recurring_ical_events
-        url = keychain(self.opts["url_keychain"])
+        url = require(self.opts["url_secret"])
         start, end = date.fromisoformat(frm), date.fromisoformat(to)
         cal = icalendar.Calendar.from_ical(urllib.request.urlopen(url).read())
         evs = recurring_ical_events.of(cal).between(start, end + timedelta(days=1))

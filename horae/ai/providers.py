@@ -1,8 +1,8 @@
 """Language model backends for the AI step, tried in order:
 
-  1. synthetic.new (OpenAI-compatible); key from the Keychain service
-     `synthetic_keychain`, model `synthetic_model` (or HORAE_AI_MODEL)
-  2. Anthropic API; key from the Keychain service `anthropic_keychain`
+  1. synthetic.new (OpenAI-compatible); key from the secret named by
+     `synthetic_secret`, model `synthetic_model` (or HORAE_AI_MODEL)
+  2. Anthropic API; key from the secret named by `anthropic_secret`
   3. the `claude` CLI in print mode (uses the CLI's own login)
 
 Options under `[ai]` in horae.toml.
@@ -15,13 +15,14 @@ import subprocess
 import urllib.error
 import urllib.request
 
-from ..config import keychain, settings
+from .. import secrets
+from ..config import settings
 
 DEFAULTS = dict(
-    synthetic_keychain="synthetic-api-key",
+    synthetic_secret="synthetic-api-key",
     synthetic_url="https://api.synthetic.new/openai/v1/chat/completions",
     synthetic_model="syn:large:text",
-    anthropic_keychain="anthropic-api-key",
+    anthropic_secret="anthropic-api-key",
     model="claude-opus-5-5",
 )
 
@@ -106,8 +107,8 @@ def call_cli(system, user, schema):
 
 def complete(system, user, schema):
     """The model's answer to `user`, validated against the pydantic `schema`."""
-    if key := keychain(opt("synthetic_keychain")):
+    if key := secrets.get(opt("synthetic_secret")):
         return call_synthetic(key, system, user, schema)
-    if key := keychain(opt("anthropic_keychain")):
+    if key := secrets.get(opt("anthropic_secret")):
         return call_api(key, system, user, schema)
     return call_cli(system, user, schema)

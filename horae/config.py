@@ -11,7 +11,6 @@ directory named by HORAE_CONFIG); the repository only carries the
 """
 
 import os
-import subprocess
 import tomllib
 from fnmatch import fnmatch
 from functools import cache
@@ -40,16 +39,6 @@ def data_dir(*parts):
 @cache
 def tz():
     return ZoneInfo(settings().get("timezone", "UTC"))
-
-
-def keychain(service):
-    """A secret from the macOS Keychain, None if missing."""
-    try:
-        return subprocess.check_output(
-            ["security", "find-generic-password", "-s", service, "-w"],
-            text=True, stderr=subprocess.DEVNULL).strip()
-    except subprocess.CalledProcessError:
-        return None
 
 
 class Projects:

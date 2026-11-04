@@ -4,10 +4,10 @@ The history snapshot is the raw API time entries of the user, in
 data/raw/clickup/entries.json.
 
 Options:
-  team            workspace (team) id
-  user            your user id
-  token_keychain  Keychain service holding the personal API token. The token
-                  has full account access: never print, log or commit it.
+  team          workspace (team) id
+  user          your user id
+  token_secret  name of the secret holding the personal API token. The token
+                has full account access: never print, log or commit it.
 """
 
 import json
@@ -19,7 +19,7 @@ import urllib.request
 from datetime import date, datetime, timedelta, UTC
 
 from ..blocks import TZ, dt
-from ..config import keychain
+from ..secrets import require
 from . import Backend
 
 API = "https://api.clickup.com/api/v2"
@@ -38,9 +38,7 @@ class ClickUp(Backend):
         self._tasks = {}
 
     def call(self, method, path, body=None):
-        token = keychain(self.opts.get("token_keychain", "clickup-api-token"))
-        if not token:
-            raise RuntimeError("ClickUp token not found in the Keychain")
+        token = require(self.opts.get("token_secret", "clickup-api-token"))
         req = urllib.request.Request(
             API + path, method=method,
             data=json.dumps(body).encode() if body is not None else None,

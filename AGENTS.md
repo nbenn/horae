@@ -11,7 +11,8 @@ Personal setup notes, if present, are in `config/AGENTS.local.md`.
 
 ```
 horae/
-  config.py          settings (config/horae.toml), project mapping, Keychain
+  config.py          settings (config/horae.toml), project mapping
+  secrets.py         secret providers (Secrets base class; Keychain, command, env)
   blocks.py          the half-hour grid and shared block rules (no overlaps)
   drafts.py          week drafts: create, repair, edit, lock; invariants
   sources/           data sources (Source base class + registry)
@@ -46,8 +47,8 @@ and checks the built wheel; pushing a tag `vX.Y.Z` matching the version in
 
 ## Extending
 
-Sources, the billing backend and storage are chosen in `config/horae.toml` by
-`type`: a built-in name (see `TYPES` in each package) or
+Sources, the billing backend, storage and secrets are chosen in
+`config/horae.toml` by `type`: a built-in name (see `TYPES` in each package) or
 `"package.module:Class"` for an implementation elsewhere. The base classes
 document the interface:
 
@@ -60,6 +61,7 @@ document the interface:
   `create_entry`.
 - `Store` (`horae/storage/__init__.py`): read/write a week's draft and its
   feedback record.
+- `Secrets` (`horae/secrets.py`): `get` a secret by name, None if missing.
 
 Keep personal data (ids, client names, paths, logins) out of the code and the
 committed docs: it belongs in `config/` (git-ignored). The repository is
@@ -98,8 +100,7 @@ public.
   stream (timestamps, cwd, prompts truncated to 300 chars, tool names).
 - `github`: commits, PR/issue creation, merges, reviews and comments via the
   `gh` CLI (search + GraphQL; the events API only reaches back ~300 events).
-- `gcal`: Google Calendar from the secret iCal URL (Keychain), recurring
-  events expanded. Out-of-office all-day events override everything else on
+- `gcal`: Google Calendar from the secret iCal URL, recurring events expanded. Out-of-office all-day events override everything else on
   those days, including recurring meetings that still show as accepted.
 - `zoom`: usage CSV exports (Reports -> Usage) in `data/raw/zoom/`, only
   meetings you hosted. A call overlapping a calendar meeting by at least half
@@ -156,8 +157,8 @@ streams keep their names across weeks, so weeks should be done in order.
 Blocks the user edited (`task_source = "user"`), submitted blocks and meetings
 with a known task are left alone. How the user books time is described in
 `config/ai-conventions.md` and becomes part of the system prompt. Model
-backends: synthetic.new, else the Anthropic API, else the `claude` CLI (keys
-from the Keychain, see `[ai]` in the config). A week takes ~3-4 minutes.
+backends: synthetic.new, else the Anthropic API, else the `claude` CLI (see
+`[ai]` in the config). A week takes ~3-4 minutes.
 
 ## Persistence
 
@@ -169,9 +170,11 @@ deriving rules from the user's edits.
 
 ## Secrets
 
-Tokens and keys live in the macOS Keychain (service names in
-`config/horae.toml`), never in env vars or files.
+Tokens and keys come from the provider set under `[secrets]` in
+`config/horae.toml` (`horae/secrets.py`): the macOS Keychain, a secret manager's
+CLI, or environment variables for containers and CI. The config only holds
+their names, never the values.
 
-- Never print, log or commit them.
+- Never print, log or commit them, and keep them out of error messages.
 - The billing backend's token has full account access. Only create, modify or
   delete time entries as part of an explicit, user-confirmed submission.

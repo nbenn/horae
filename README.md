@@ -13,7 +13,7 @@ submits the result to your billing backend when you sign off.
   across weeks. Desktop window titles never leave your machine.
 - **Review**: a FullCalendar week view to drag, resize, add and delete blocks,
   lock days, and drill into desktop activity.
-- **Backend**: ClickUp. Sources, backend and storage are pluggable (see
+- **Backend**: ClickUp. Sources, backend, storage and secrets are pluggable (see
   `AGENTS.md`, "Extending").
 
 Blocks follow a few rules: a 30-minute grid, no overlapping entries
@@ -30,8 +30,9 @@ cp config/projects.example.toml config/projects.toml
 cp horae/ai/conventions.md config/ai-conventions.md        # optional
 ```
 
-Secrets (API tokens, the calendar's iCal URL) are read from the macOS
-Keychain under the service names given in `config/horae.toml`.
+Secrets (API tokens, the calendar's iCal URL) come from the provider set under
+`[secrets]` in `config/horae.toml`: the macOS Keychain, any secret manager with
+a CLI (`pass`, `secret-tool`, `op`, ...) or environment variables.
 
 ## Use
 
