@@ -185,6 +185,11 @@ class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=STATIC, **kw)
 
+    def end_headers(self):
+        # revalidate every time, so a reload picks up changed front-end files
+        self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
     def log_message(self, fmt, *args):
         if "/api/" in str(args[0] if args else ""):
             super().log_message(fmt, *args)

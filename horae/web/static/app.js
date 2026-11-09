@@ -319,11 +319,11 @@ function events() {
   return out;
 }
 
-// desk sessions as a bar at the left edge of each day, split into the parts
-// covered by a block and the ones nothing is booked for
-function deskEvents() {
+// desk sessions split into the parts covered by a block or a ClickUp entry
+// and the ones nothing is booked for: [{start, end, booked, session}]
+function deskSegments() {
   const out = [];
-  const booked = state.draft.blocks.map((b) => [new Date(b.start), new Date(b.end)]);
+  const booked = obstacles(null).map(([a, b]) => [a, b]);
   for (const d of state.desk) {
     for (const [s, e] of d.sessions) {
       const S = new Date(s), E = new Date(e);
@@ -333,15 +333,48 @@ function deskEvents() {
       for (let i = 0; i + 1 < cuts.length; i++) {
         const [a, b] = [cuts[i], cuts[i + 1]];
         if (b - a < 1000) continue;
-        const inBlock = booked.some(([x, y]) => x <= a && b <= y);
-        out.push({
-          start: a, end: b, display: "background",
-          extendedProps: { desk: { start: s, end: e }, classes: ["desk", inBlock ? "booked" : "unbooked"] },
-        });
+        out.push({ start: a, end: b, session: { start: s, end: e },
+          booked: booked.some(([x, y]) => x <= a && b <= y) });
       }
     }
   }
   return out;
+}
+
+// the desk sessions as a bar at the left edge of each day
+function deskEvents() {
+  return deskSegments().map((g) => ({
+    start: g.start, end: g.end, display: "background",
+    extendedProps: { desk: g.session, classes: ["desk", g.booked ? "booked" : "unbooked"] },
+  }));
+}
+
+// stored flags that depend on the blocks; they are recomputed on every change
+const LIVE_FLAGS = /^(long day|no project for|desk time without work signals)/;
+
+function liveFlags() {
+  const flags = [];
+  const day = (t) => new Date(t).toLocaleDateString([], { weekday: "short" });
+  const at = (b) => `${day(b.start)} ${hhmm(new Date(b.start))}`;
+  const clashes = overlapping().filter((b) => !b.clickup_id);
+  if (clashes.length) flags.push(`${clashes.length} block(s) overlap another entry: ${clashes.map(at).join(", ")}`);
+  const unassigned = state.draft.blocks.filter((b) => !b.list_id || !(b.task_id || b.task));
+  if (unassigned.length) {
+    flags.push(`${unassigned.length} block(s) without project or task: ${
+      unassigned.sort((a, b) => new Date(a.start) - new Date(b.start)).map(at).join(", ")}`);
+  }
+  for (const d of state.draft.days) {
+    const total = state.draft.blocks.filter((b) => dayOf(b) === d.date).reduce((h, b) => h + hours(b), 0);
+    const stored = d.flags.filter((f) => !LIVE_FLAGS.test(f) || (!state.desk.length && f.startsWith("desk")));
+    const own = total > 10 ? [`long day (${fmtH(total)})`] : [];
+    for (const g of deskSegments()) {
+      if (!g.booked && isoDate(g.start) === d.date && g.end - g.start >= 18e5) {
+        own.push(`desk time not booked ${hhmm(g.start)}–${hhmm(g.end)} (${fmtH((g.end - g.start) / 3.6e6)})`);
+      }
+    }
+    flags.push(...[...own, ...stored].map((f) => `${d.date.slice(5)}: ${f}`));
+  }
+  return flags;
 }
 
 async function showDesk(sess, ev) {
@@ -413,12 +446,7 @@ function renderSummary() {
     .join("");
   $("ai-summary-box").hidden = !state.draft.ai_summary;
   $("ai-summary").textContent = state.draft.ai_summary || "";
-  const flags = state.draft.days.flatMap((d) => d.flags.map((f) => `${d.date.slice(5)}: ${f}`));
-  const unassigned = state.draft.blocks.filter((b) => !b.list_id || !(b.task_id || b.task)).length;
-  if (unassigned) flags.unshift(`${unassigned} block(s) without project or task`);
-  const clashes = overlapping().filter((b) => !b.clickup_id);
-  if (clashes.length) flags.unshift(`${clashes.length} block(s) overlap another entry: ${
-    clashes.map((b) => `${new Date(b.start).toLocaleDateString([], { weekday: "short" })} ${fmtTime(new Date(b.start))}`).join(", ")}`);
+  const flags = liveFlags();
   $("flags").innerHTML = flags.map((f) => `<li>${esc(f)}</li>`).join("") || "<li>none</li>";
 }
 
@@ -440,6 +468,8 @@ async function renderEditor() {
   if (document.activeElement !== inp) inp.value = b.task || "";
   for (const el of [proj, inp, $("ed-delete"), $("ed-ai"), $("ed-split")]) el.disabled = frozen(b);
   $("ed-split").disabled ||= hours(b) < 1;
+  // a copy of a submitted block is a new draft block, unless its day is locked
+  $("ed-duplicate").disabled = isLocked(dayOf(b));
   $("ed-new").hidden = !(b.task && !b.task_id);
   $("ed-new").textContent = `New task "${b.task}" will be created in ${project(b.list_id)?.name || "the chosen list"} on submit.`;
   $("ed-evidence").textContent = [b.ai_reason ? `AI: ${b.ai_reason}` : null, b.title,
@@ -695,6 +725,26 @@ $("ed-split").addEventListener("click", () => {
   b.end = other.start;
   state.draft.blocks.push(other);
   changed();
+});
+
+// a copy in the first free slot of the same length after the block, same day
+$("ed-duplicate").addEventListener("click", () => {
+  const b = block(state.selected);
+  const len = new Date(b.end) - new Date(b.start);
+  const midnight = new Date(b.start);
+  midnight.setHours(24, 0, 0, 0);
+  const taken = obstacles(null);
+  for (let s = new Date(b.end).getTime(); s + len <= midnight.getTime(); s += 18e5) {
+    const S = new Date(s), E = new Date(s + len);
+    if (taken.some(([os, oe]) => os < E && oe > S)) continue;
+    const copy = { ...b, id: Math.random().toString(16).slice(2, 14), start: S.toISOString(),
+      end: E.toISOString(), clickup_id: null, task_source: "user" };
+    state.draft.blocks.push(copy);
+    state.selected = copy.id;
+    changed();
+    return;
+  }
+  status(`no free ${fmtH(len / 3.6e6)} slot left after this block on that day`);
 });
 
 async function toggleLock(iso) {

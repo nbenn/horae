@@ -36,6 +36,7 @@ def call(url, method, path, body=None):
 def test_static_page(url):
     with urllib.request.urlopen(url + "/") as r:
         assert b"<title>horae</title>" in r.read()
+        assert r.headers["Cache-Control"] == "no-cache"  # reloads pick up new front-end files
 
 
 def test_read_endpoints(url):

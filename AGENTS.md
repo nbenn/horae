@@ -140,8 +140,14 @@ can be unlocked again to add something and submit once more). Never trigger
 submission yourself: it writes to the user's billing account and is only done
 by the user from the UI. Suggestions are deliberately over-estimates that the
 user trims. A bar at the left of each day shows desk sessions (green where a
-block covers them, orange where nothing is booked); clicking it shows time per
-app and window title.
+block or booked entry covers them, orange where nothing is booked); clicking
+it shows time per app and window title. Flags that depend on the blocks (long
+day, missing project or task, overlaps, unbooked desk time) are recomputed in
+the browser on every change; the others (notes, cancelled meetings, Zoom
+calls, trimmed overlaps) are stored with the draft when it is built.
+
+For a throwaway instance, the preview config `horae-test` serves the tests'
+synthetic world on port 8791 (week of 2026-03-02).
 
 ## AI step
 
