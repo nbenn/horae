@@ -16,7 +16,7 @@ def by_name():
 
 def test_sources_load_in_config_order():
     assert [s.name for s in sources.load()] == [
-        "claude", "github", "gcal", "zoom", "activitywatch", "notes"]
+        "claude", "github", "gcal", "zoom", "activitywatch", "notes", "editor"]
 
 
 def test_external_source_by_module_path():

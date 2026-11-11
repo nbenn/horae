@@ -7,6 +7,8 @@
                                              shows the request instead)
   python -m horae collect NAME|all FROM TO   refresh raw data of a source (or
                                              "backend" for the booking history)
+  python -m horae schema                     JSON Schema of the ingest format
+                                             (docs/plugins.md)
 
 Run from the repository root (config/ and data/ are relative to it).
 """
@@ -17,6 +19,7 @@ import sys
 
 def collect(name, frm, to):
     from . import backends, sources
+    from .ingest import IngestError
     targets = {s.name: s for s in sources.load()}
     targets["backend"] = backends.load()
     names = list(targets) if name == "all" else [name]
@@ -28,6 +31,8 @@ def collect(name, frm, to):
         except NotImplementedError as e:
             if name != "all":
                 sys.exit(str(e))
+        except (IngestError, RuntimeError) as e:
+            sys.exit(f"{n}: {e}")
 
 
 def ai(monday, *flags):
@@ -63,6 +68,9 @@ def main(argv):
         ai(*args)
     elif cmd == "collect":
         collect(*args)
+    elif cmd == "schema":
+        from .ingest import schema
+        print(json.dumps(schema(), indent=1))
     else:
         sys.exit(f"unknown command '{cmd}'\n{__doc__}")
 

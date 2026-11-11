@@ -59,3 +59,15 @@ url = "http://127.0.0.1:5600/api/0"
 [sources.notes]
 type = "notes"
 path = "data/notes.md"
+
+# Plugins (docs/plugins.md): an external command printing JSON Lines, or a
+# folder other tools drop *.jsonl files into. `llm` sets what the AI step may
+# see of their evidence: "none", "summary" (default) or "full".
+# [sources.editor]
+# type = "command"
+# command = ["my-collector", "{from}", "{to}"]
+# llm = "full"
+#
+# [sources.inbox]
+# type = "jsonl"
+# path = "data/inbox"

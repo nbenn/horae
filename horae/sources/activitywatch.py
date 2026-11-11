@@ -21,22 +21,13 @@ import urllib.request
 from datetime import date, datetime, timedelta, UTC
 
 from . import Source
+from .stream import merge
 
 KINDS = dict(afk="afkstatus", window="currentwindow")
 
 
 def _ts(s):
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
-
-
-def merge(intervals, gap=timedelta(0)):
-    out = []
-    for s, e in sorted(intervals):
-        if out and s - out[-1][1] <= gap:
-            out[-1][1] = max(out[-1][1], e)
-        else:
-            out.append([s, e])
-    return out
 
 
 class ActivityWatch(Source):

@@ -7,7 +7,9 @@ suggested time blocks, lets you review and adjust them in a week view, and
 submits the result to your billing backend when you sign off.
 
 - **Sources**: Claude Code transcripts, GitHub activity, Google Calendar, Zoom
-  usage exports, ActivityWatch (desktop activity), free-text notes.
+  usage exports, ActivityWatch (desktop activity), free-text notes. New data
+  streams are plugins in any language that emit a documented, validated
+  JSON Lines format (`docs/plugins.md`).
 - **Suggestions**: a deterministic pass (when you worked, for which project),
   then an optional AI step that picks tasks and keeps work streams coherent
   across weeks. Desktop window titles never leave your machine.

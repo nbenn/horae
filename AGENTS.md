@@ -15,14 +15,17 @@ horae/
   secrets.py         secret providers (Secrets base class; Keychain, command, env)
   blocks.py          the half-hour grid and shared block rules (no overlaps)
   drafts.py          week drafts: create, repair, edit, lock; invariants
-  sources/           data sources (Source base class + registry)
+  ingest.py          the ingest format: pydantic models of plugin documents
+  sources/           data sources (Source base class + registry; stream.py:
+                     StreamSource and the command/jsonl sources)
   backends/          billing backends (Backend base class; ClickUp)
   storage/           draft storage (Store base class; JSON files)
   passes/suggest.py  deterministic suggestion pass
   passes/tidy.py     merge/split pass
   ai/assign.py       AI task/project assignment; ai/providers.py: model backends
   web/               HTTP server and the FullCalendar front end (static/)
-  __main__.py        CLI: python -m horae serve|suggest|ai|collect
+  __main__.py        CLI: python -m horae serve|suggest|ai|collect|schema
+docs/plugins.md      how to write a data stream plugin
 config/              personal config, git-ignored; *.example.* are templates
 data/                raw data, drafts, feedback; git-ignored
 ```
@@ -49,13 +52,23 @@ and checks the built wheel; pushing a tag `vX.Y.Z` matching the version in
 
 Sources, the billing backend, storage and secrets are chosen in
 `config/horae.toml` by `type`: a built-in name (see `TYPES` in each package) or
-`"package.module:Class"` for an implementation elsewhere. The base classes
-document the interface:
+`"package.module:Class"` for an implementation elsewhere; sources can also be
+registered by name under the entry point group `horae.sources`. The base
+classes document the interface:
 
 - `Source` (`horae/sources/__init__.py`): any of `evidence` (what was worked
   on), `describe` (what the AI may see of it, per block), `meetings`, `calls`,
   `presence` (when the desktop was in use), `notes`, `collect`. Sources are
   consulted in configuration order; raw snapshots go to `data/raw/<name>/`.
+  New sources should use the ingest format instead (`docs/plugins.md`,
+  `horae/ingest.py`): a `StreamSource` only yields validated documents
+  (evidence, meeting, call, presence, note), or `type = "command"` wraps a
+  program in any language that prints them as JSON Lines, and `type =
+  "jsonl"` reads files dropped into a folder. horae stores, dedupes and maps
+  them to projects, and enforces what the AI sees per source (`llm = "none" |
+  "summary" | "full"`; `data` payloads never leave the machine). `zoom` and
+  `notes` are built this way. Schema changes bump `SCHEMA_VERSION` and add a
+  migration in `ingest.MIGRATIONS`; stored raw data is migrated on read.
 - `Backend` (`horae/backends/__init__.py`): booking `history`, `existing`
   entries, `tasks`, `resolve` pasted ids, and on sign-off `create_task` /
   `create_entry`.
@@ -102,6 +115,7 @@ public.
   `gh` CLI (search + GraphQL; the events API only reaches back ~300 events).
 - `gcal`: Google Calendar from the secret iCal URL, recurring events expanded. Out-of-office all-day events override everything else on
   those days, including recurring meetings that still show as accepted.
+- `command` / `jsonl`: generic sources for plugins (`docs/plugins.md`).
 - `zoom`: usage CSV exports (Reports -> Usage) in `data/raw/zoom/`, only
   meetings you hosted. A call overlapping a calendar meeting by at least half
   replaces its times; a call without one becomes a meeting with no project.

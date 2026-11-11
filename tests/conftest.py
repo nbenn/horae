@@ -23,6 +23,7 @@ ROOT = tempfile.mkdtemp(prefix="horae-tests-")
 CONFIG = os.path.join(ROOT, "config")
 DATA = os.path.join(ROOT, "data")
 MONDAY = "2026-03-02"
+COLLECTOR = os.path.join(ROOT, "collector.sh")
 
 
 def at(day, hm):
@@ -83,6 +84,13 @@ url = "http://127.0.0.1:9/api/0"   # nothing listens: snapshots are used
 
 [sources.notes]
 type = "notes"
+
+# an external collector (a shell script): nothing is stored until a test
+# runs `collect` for it (tests/test_ingest.py)
+[sources.editor]
+type = "command"
+command = ["sh", "{COLLECTOR}", "{{from}}", "{{to}}"]
+llm = "full"
 ''')
     with open(os.path.join(CONFIG, "projects.toml"), "w") as f:
         f.write('''
@@ -98,6 +106,21 @@ task_hint = "Meetings"
 name = "Internal"
 list = "L2"
 calendar = ["Team *"]
+''')
+
+
+def write_collector():
+    """Editor activity Wed 09:00-10:50 every 10 minutes in acme/api, a meeting
+    13:00-14:00; the date range ends up in each document's local payload."""
+    with open(COLLECTOR, "w") as f:
+        f.write('''#!/bin/sh
+for h in 09 10; do for m in 00 10 20 30 40 50; do
+  printf '{"kind":"evidence","t":"2026-03-04T%s:%s:00+01:00","repo":"acme/api",\
+"label":"edit handlers.py","data":{"range":"%s..%s","secret":"local only"}}\\n' $h $m "$1" "$2"
+done; done
+echo '{"kind":"meeting","start":"2026-03-04T13:00:00+01:00",'\\
+'"end":"2026-03-04T14:00:00+01:00","summary":"ACME planning"}'
+echo ''
 ''')
 
 
@@ -178,6 +201,7 @@ def write_data():
 
 def pytest_configure(config):
     write_config()
+    write_collector()
     write_data()
     os.environ["HORAE_CONFIG"] = CONFIG
 

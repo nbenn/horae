@@ -5,6 +5,8 @@ Notes are list items below a "## Notes" heading:
   - 2026-10-12..2026-10-16: vacation
   - 2026-10-28 14:00: Jour fixe cancelled
 
+Built on the ingest format: each item becomes a `note` document.
+
 Options:
   path  the notes file (default data/notes.md)
 """
@@ -14,20 +16,21 @@ import re
 from datetime import date
 
 from ..config import data_dir
-from . import Source
+from ..ingest import Note
+from .stream import StreamSource
 
 RX = re.compile(r"^- (\d{4}-\d{2}-\d{2})(?:\.\.(\d{4}-\d{2}-\d{2}))?"
                 r"(?: (\d{1,2}:\d{2})(?:-(\d{1,2}:\d{2}))?)?: (.*)$")
 
 
-class Notes(Source):
+class Notes(StreamSource):
     def path(self):
         return self.opts.get("path") or data_dir("notes.md")
 
-    def notes(self):
+    def read(self):
         if not os.path.exists(self.path()):
-            return []
-        notes, in_notes = [], False
+            return
+        in_notes = False
         for line in open(self.path()):
             if line.startswith("## Notes"):
                 in_notes = True
@@ -35,5 +38,4 @@ class Notes(Source):
             if m:
                 a = date.fromisoformat(m.group(1))
                 b = date.fromisoformat(m.group(2)) if m.group(2) else a
-                notes.append(dict(start=a, end=b, time=m.group(3), text=m.group(5)))
-        return notes
+                yield Note(start=a, end=b, time=m.group(3), text=m.group(5))

@@ -1,13 +1,21 @@
 """Data sources: where the raw signals come from.
 
 A source is configured as a table under `[sources.<name>]` in horae.toml with
-a `type` (a built-in name from TYPES, or "package.module:Class" for a source
-living elsewhere) plus its own options. Sources are consulted in the order
-they are configured. Each provides any of the signals of `Source`; raw
-snapshots go to data/raw/<name>/.
+a `type` plus its own options. The type is a built-in name from TYPES, a name
+registered by an installed package under the entry point group
+"horae.sources" (`pip install horae-foo` makes `type = "foo"` available), or
+"package.module:Class" for a source living elsewhere. Sources are consulted in
+the order they are configured. Each provides any of the signals of `Source`;
+raw snapshots go to data/raw/<name>/.
+
+Most sources are easier to write against the ingest format: a
+`stream.StreamSource` subclass only yields documents (horae/ingest.py), and
+the built-in `command` type wraps an external program in any language. See
+docs/plugins.md.
 """
 
 import importlib
+from importlib.metadata import entry_points
 
 from ..config import data_dir, settings
 
@@ -74,12 +82,35 @@ TYPES = {
     "zoom": "horae.sources.zoom:ZoomExport",
     "activitywatch": "horae.sources.activitywatch:ActivityWatch",
     "notes": "horae.sources.notes:Notes",
+    "command": "horae.sources.stream:CommandSource",
+    "jsonl": "horae.sources.stream:JsonlSource",
 }
+
+ENTRY_POINTS = "horae.sources"
+
+
+def plugins():
+    """Source types registered by installed packages: {name: entry point}."""
+    return {ep.name: ep for ep in entry_points(group=ENTRY_POINTS)}
+
+
+def resolve(typ):
+    """The class for a source type: built-in, registered plugin or module path."""
+    if typ in TYPES:
+        typ = TYPES[typ]
+    elif ":" not in typ:
+        eps = plugins()
+        if typ not in eps:
+            known = sorted(set(TYPES) | set(eps))
+            raise ValueError(f"unknown source type '{typ}' (known: {', '.join(known)}; "
+                             f"or use \"package.module:Class\")")
+        return eps[typ].load()
+    mod, cls = typ.split(":")
+    return getattr(importlib.import_module(mod), cls)
 
 
 def instantiate(spec, *args, **kw):
-    mod, cls = spec.split(":")
-    return getattr(importlib.import_module(mod), cls)(*args, **kw)
+    return resolve(spec)(*args, **kw)
 
 
 def load():
@@ -88,5 +119,5 @@ def load():
     for name, opts in settings().get("sources", {}).items():
         opts = dict(opts)
         typ = opts.pop("type", name)
-        out.append(instantiate(TYPES.get(typ, typ), name, **opts))
+        out.append(instantiate(typ, name, **opts))
     return out
