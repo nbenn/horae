@@ -105,21 +105,26 @@ task_hint = "Meetings"
 [projects.internal]
 name = "Internal"
 list = "L2"
-calendar = ["Team *"]
+titles = ["Team *"]
+domains = ["partner.example"]
 ''')
 
 
 def write_collector():
-    """Editor activity Wed 09:00-10:50 every 10 minutes in acme/api, a meeting
-    13:00-14:00; the date range ends up in each document's local payload."""
+    """An external collector in shell: editing Wed 09:00-10:50 every 10
+    minutes in acme/api, a meeting 13:00-14:00, and a commit GitHub also
+    reports (same id). The date range ends up in each record's local payload."""
     with open(COLLECTOR, "w") as f:
         f.write('''#!/bin/sh
 for h in 09 10; do for m in 00 10 20 30 40 50; do
-  printf '{"kind":"evidence","t":"2026-03-04T%s:%s:00+01:00","repo":"acme/api",\
-"label":"edit handlers.py","data":{"range":"%s..%s","secret":"local only"}}\\n' $h $m "$1" "$2"
+  printf '{"start":"2026-03-04T%s:%s:00+01:00","type":"edit","role":"work",\
+"subject":{"repo":"acme/api"},"text":"edit handlers.py",\
+"data":{"range":"%s..%s","secret":"local only"}}\\n' $h $m "$1" "$2"
 done; done
-echo '{"kind":"meeting","start":"2026-03-04T13:00:00+01:00",'\\
-'"end":"2026-03-04T14:00:00+01:00","summary":"ACME planning"}'
+echo '{"start":"2026-03-04T13:00:00+01:00","end":"2026-03-04T14:00:00+01:00",'\\
+'"type":"event","role":"scheduled","subject":{"title":"ACME planning"}}'
+echo '{"id":"commit:acme/parser:a","start":"2026-03-03T10:40:00+01:00","type":"commit",'\\
+'"role":"work","subject":{"repo":"acme/parser"},"text":"seen locally"}'
 echo ''
 ''')
 

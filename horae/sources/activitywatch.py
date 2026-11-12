@@ -1,9 +1,10 @@
 """Desktop activity from a local ActivityWatch server.
 
-Two streams: AFK status (when the desktop was in use) and the active window
-(app and title). The AFK stream feeds the suggestions; window titles stay
-local: `describe` gives the AI step nothing, and they are only shown in the
-app's drill-down.
+Two streams: AFK status (when the desktop was in use) becomes `presence`
+records, the active window (app and title) `context` records. Presence feeds
+the suggestions; window titles stay local: `context` records are only shown
+in the app's drill-down and never reach the AI step (and llm defaults to
+"none" here).
 
 Reads the live server and falls back to snapshots in data/raw/<name>/ when it
 isn't running; `collect` writes them ({afk,window}-FROM_TO.jsonl.gz).
@@ -20,8 +21,8 @@ import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta, UTC
 
+from ..ingest import Record
 from . import Source
-from .stream import merge
 
 KINDS = dict(afk="afkstatus", window="currentwindow")
 
@@ -31,6 +32,9 @@ def _ts(s):
 
 
 class ActivityWatch(Source):
+    default_llm = "none"
+    roles = {"presence", "context"}
+
     def _get(self, path):
         url = self.opts.get("url", "http://127.0.0.1:5600/api/0")
         with urllib.request.urlopen(url + path, timeout=10) as r:
@@ -63,63 +67,35 @@ class ActivityWatch(Source):
                     continue
                 seen.add(key)
                 e.update(start=_ts(e["start"]), end=_ts(e["end"]))
-                if e["end"] > start and e["start"] < end:
+                if (end is None or e["start"] < end) and (start is None or e["end"] > start):
                     out.append(e)
         return out
 
     def events(self, stream, start, end):
-        """Raw events of `stream` ("afk" or "window") overlapping [start, end)."""
-        try:
-            return self._live(stream, start, end)
-        except OSError:
-            return self._snapshot(stream, start, end)
+        """Raw events of `stream` ("afk" or "window") overlapping [start, end):
+        from the live server, else the snapshots."""
+        if start is not None and end is not None:
+            try:
+                return self._live(stream, start, end)
+            except (OSError, ValueError):
+                pass
+        return self._snapshot(stream, start, end)
 
-    def active(self, start, end, gap=timedelta(0)):
-        """Merged intervals in [start, end) when the desktop was in use, joining
-        those at most `gap` apart. The AFK bucket holds overlapping duplicates,
-        hence the merge."""
-        iv = [(max(e["start"], start), min(e["end"], end))
-              for e in self.events("afk", start, end) if e.get("status") == "not-afk"]
-        return [(s, e) for s, e in merge([x for x in iv if x[1] > x[0]], gap)]
+    def records(self, lo=None, hi=None, roles=None):
+        """AFK events become `presence` records (state active or idle), window
+        events `context` records (attrs app, text = the window title)."""
+        out = []
+        if roles is None or "presence" in roles:
+            for e in self.events("afk", lo, hi):
+                out.append(Record(start=e["start"], end=e["end"], type="afk", role="presence",
+                                  attrs=dict(state="active" if e.get("status") == "not-afk" else "idle")))
+        if roles is None or "context" in roles:
+            for e in self.events("window", lo, hi):
+                out.append(Record(start=e["start"], end=e["end"], type="window", role="context",
+                                  attrs=dict(app=e.get("app")), text=e.get("title") or None))
+        return out
 
-    def coverage(self, start, end):
-        """(first, last) moment in [start, end) the AFK watcher reported
-        anything, else None. Outside it, the absence of activity means nothing."""
-        ev = self.events("afk", start, end)
-        if not ev:
-            return None
-        return max(min(e["start"] for e in ev), start), min(max(e["end"] for e in ev), end)
-
-    def presence(self, lo, hi, gap):
-        try:
-            cov = self.coverage(lo, hi)
-            if not cov:
-                return None
-            return dict(covered=cov, sessions=self.active(lo, hi, gap))
-        except Exception:
-            return None
-
-    def detail(self, start, end):
-        """Time per app and window title in [start, end), plus active seconds.
-        For the local UI only."""
-        apps = {}
-        for e in self.events("window", start, end):
-            sec = (min(e["end"], end) - max(e["start"], start)).total_seconds()
-            if sec <= 0:
-                continue
-            a = apps.setdefault(e.get("app") or "?", dict(seconds=0, titles={}))
-            a["seconds"] += sec
-            t = e.get("title") or ""
-            a["titles"][t] = a["titles"].get(t, 0) + sec
-        act = sum((e - s).total_seconds() for s, e in self.active(start, end))
-        return dict(
-            active_seconds=round(act),
-            apps=[dict(app=k, seconds=round(v["seconds"]),
-                       titles=[dict(title=t, seconds=round(s)) for t, s in
-                               sorted(v["titles"].items(), key=lambda x: -x[1])[:15]])
-                  for k, v in sorted(apps.items(), key=lambda x: -x[1]["seconds"])])
-
-    def collect(self, frm, to):
+    def fetch(self, frm, to):
         start = datetime.combine(date.fromisoformat(frm), datetime.min.time()).astimezone()
         end = datetime.combine(date.fromisoformat(to) + timedelta(days=1),
                                datetime.min.time()).astimezone()

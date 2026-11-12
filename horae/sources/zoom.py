@@ -2,8 +2,8 @@
 (Reports -> Usage -> Export as CSV, saved to data/raw/<name>/). Only covers
 meetings you hosted. Times in the export are in your profile's timezone.
 
-Built on the ingest format: each CSV row becomes a `call` document; horae
-does the rest (deduplication across overlapping exports, the `calls` signal).
+Records: `attended`, type `call`, subject title (the topic), attrs
+participants; one per start time across overlapping exports.
 
 Options:
   min_minutes  calls shorter than this are skipped (default 5); so are
@@ -15,12 +15,14 @@ import glob
 from datetime import datetime, timedelta
 
 from ..blocks import TZ
-from ..ingest import Call
-from .stream import StreamSource
+from ..ingest import Record, Subject
+from . import Source
 
 
-class ZoomExport(StreamSource):
-    def read(self):
+class ZoomExport(Source):
+    roles = {"attended"}
+
+    def convert(self):
         min_minutes = self.opts.get("min_minutes", 5)
         for f in sorted(glob.glob(self.raw("*.csv"))):
             with open(f, newline="", encoding="utf-8-sig") as fh:
@@ -34,5 +36,6 @@ class ZoomExport(StreamSource):
                     if n < 2 or e - s < timedelta(minutes=min_minutes):
                         continue
                     # one call per start time, whatever the export says of it
-                    yield Call(id=s.isoformat(), start=s, end=e, topic=r.get("Topic", ""),
-                               participants=n)
+                    yield Record(id=f"zoom:{s.isoformat()}", start=s, end=e, type="call",
+                                 role="attended", subject=Subject(title=r.get("Topic") or None),
+                                 attrs=dict(participants=n))

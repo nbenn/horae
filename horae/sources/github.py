@@ -5,6 +5,10 @@ Collected via the gh CLI (search + GraphQL; the events API only reaches back
 ~300 events) into data/raw/<name>/<login>-FROM_TO.jsonl.gz, one object per
 line with keys ts, kind, repo, number, title, url (and sha for commits).
 
+Records: `work`, type = the kind (commit, pr_opened, pr_review, ...), text =
+the title, subject repo and topic (#number). The AI step sees titles by
+default (llm = "full").
+
 Options:
   login  the GitHub user
 """
@@ -18,9 +22,8 @@ import sys
 from datetime import date, datetime, timedelta, UTC
 
 from ..blocks import parse_ts
+from ..ingest import Record, Subject
 from . import Source
-
-MAX_GH = 25
 
 QUERY = """
 query($q: String!, $after: String) {
@@ -142,33 +145,27 @@ def direct_commits(login, start, end):
 
 
 class GitHub(Source):
-    def evidence(self, projects):
-        seen, evs = set(), []
+    default_llm = "full"
+    roles = {"work"}
+
+    def convert(self):
+        """One `work` record per event; ids in the shared `commit:` and
+        `issue:` namespaces, so another source reporting the same commit
+        counts once."""
         for f in sorted(glob.glob(self.raw("*.jsonl.gz"))):
             for line in gzip.open(f, "rt"):
                 e = json.loads(line)
-                key = (e["kind"], e["url"], e["ts"], e.get("sha"))
-                if key in seen:
-                    continue
-                seen.add(key)
-                evs.append(dict(t=parse_ts(e["ts"]), repo=e["repo"].split("/")[-1],
-                                project=projects.repo(e["repo"]), kind=e["kind"],
-                                title=e.get("title"), number=e.get("number"),
-                                source=self.name))
-        return evs
+                if e["kind"] == "commit" and e.get("sha"):
+                    rid = f"commit:{e['repo']}:{e['sha']}"
+                else:
+                    rid = f"issue:{e['repo']}#{e.get('number')}:{e['kind']}:{e['ts']}"
+                yield Record(id=rid, start=parse_ts(e["ts"]), type=e["kind"], role="work",
+                             text=e.get("title"),
+                             subject=Subject(repo=e["repo"],
+                                             topic=f"#{e['number']}" if e.get("number") else None),
+                             data=dict(url=e.get("url")))
 
-    def describe(self, events):
-        gh, seen = [], set()
-        for ev in events:
-            key = (ev["kind"], ev["repo"], ev.get("number"), ev.get("title"))
-            if key in seen:
-                continue
-            seen.add(key)
-            num = f"#{ev['number']}" if ev.get("number") else ""
-            gh.append(f"{ev['kind']} {ev['repo']}{num}: {ev.get('title') or ''}")
-        return dict(github=gh[:MAX_GH], n_github=len(gh))
-
-    def collect(self, frm, to):
+    def fetch(self, frm, to):
         login = self.opts["login"]
         start, end = date.fromisoformat(frm), date.fromisoformat(to)
         lo, hi = start.isoformat(), (end + timedelta(days=1)).isoformat()

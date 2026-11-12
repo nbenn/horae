@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date
 
 import pytest
 
@@ -19,33 +19,39 @@ def test_sources_load_in_config_order():
         "claude", "github", "gcal", "zoom", "activitywatch", "notes", "editor"]
 
 
+def records(name, role=None):
+    recs = by_name()[name].records()
+    return [r for r in recs if role is None or r.role == role]
+
+
 def test_external_source_by_module_path():
     s = instantiate("horae.sources:Source", "mine", flag=1)
     assert isinstance(s, Source) and s.name == "mine" and s.opts == {"flag": 1}
-    assert s.evidence(None) == [] and s.presence(None, None, None) is None
+    assert s.records() == [] and s.llm == "summary"
     with pytest.raises(NotImplementedError):
         s.collect("2026-01-01", "2026-01-02")
 
 
-def test_projects_match_repos_workspaces_calendar():
+def test_projects_match_subject_keys():
     p = Projects()
     assert p.repo("acme/parser") == "acme"
     assert p.repo("parser") is None           # bare name vs "acme/*": no match
-    assert p.workspace("dev") == "acme"
-    assert p.calendar("acme sync") == "acme"  # case-insensitive
-    assert p.calendar("Team weekly") == "internal"
+    assert p.workspace("dev") == "acme" and p.workspace(None) is None
+    assert p.title("acme sync") == "acme"     # case-insensitive, older key `calendar`
+    assert p.title("Team weekly") == "internal"
+    assert p.domains(["x.org", "partner.example"]) == "internal"
     assert p.list_id("acme") == "L1" and p.by_list("L2") == "internal"
 
 
-def test_claude_evidence_and_description():
-    src = by_name()["claude"]
-    evs = src.evidence(Projects())
-    assert evs and all(e["repo"] == "parser" and e["project"] == "acme" for e in evs)
-    assert all(e["source"] == "claude" for e in evs)
-    d = src.describe(sorted(evs, key=lambda e: e["t"]))
-    assert d["n_prompts"] == len(d["prompts"]) == 25
-    assert any("[parser] /review pr 7" in p for p in d["prompts"])
-    assert d["dirs"] == ["parser"]
+def test_claude_records():
+    recs = records("claude")
+    assert recs and all(r.role == "work" and r.subject.repo == "parser"
+                        and r.subject.workspace == "dev" for r in recs)
+    prompts = [r for r in recs if r.type == "prompt"]
+    assert len(prompts) == 25 and all(r.text for r in prompts)
+    assert any(r.text == "/review pr 7" for r in prompts)
+    assert {r.type for r in recs} == {"prompt", "agent"}
+    assert by_name()["claude"].llm == "full"
 
 
 def test_claude_helpers():
@@ -58,45 +64,44 @@ def test_claude_helpers():
     assert src.repo_of("/work") is None
 
 
-def test_github_description_dedupes():
-    src = by_name()["github"]
-    evs = sorted(src.evidence(Projects()), key=lambda e: e["t"])
-    tue = [e for e in evs if e["t"].day == 3]
-    assert src.describe(tue) == dict(github=["commit parser#7: Recover from errors"], n_github=1)
+def test_github_records():
+    recs = records("github")
+    c = next(r for r in recs if r.type == "commit")
+    assert c.id == "commit:acme/parser:a" and c.subject.repo == "acme/parser"
+    assert c.subject.topic == "#7" and c.text == "Recover from errors"
+    assert {r.type for r in recs} == {"commit", "pr_opened"}
 
 
-def test_calendar_meetings():
-    cal = by_name()["gcal"].meetings()
-    assert {m["summary"] for m in cal} == {"ACME sync", "Team weekly", "Vacation (OOO)"}
-    assert all(m["start"].tzinfo for m in cal)
+def test_calendar_records():
+    recs = records("gcal")
+    assert {r.subject.title for r in recs} == {"ACME sync", "Team weekly", "Vacation (OOO)"}
+    assert all(r.role == "scheduled" and r.type == "event" for r in recs)
+    off = next(r for r in recs if r.subject.title == "Vacation (OOO)")
+    assert off.shape == "days" and off.day == off.until == date(2026, 3, 6)
+    sync = next(r for r in recs if r.subject.title == "Team weekly")
+    assert sync.attrs["response"] == "accepted" and sync.start.tzinfo
 
 
 def test_zoom_skips_solo_and_short_calls():
-    calls = by_name()["zoom"].calls()
-    assert [(c["topic"], c["participants"]) for c in calls] == [("Pairing", 2)]
-    assert calls[0]["start"] == at(4, "16:05")
+    calls = records("zoom")
+    assert [(c.subject.title, c.attrs["participants"]) for c in calls] == [("Pairing", 2)]
+    assert calls[0].start == at(4, "16:05") and calls[0].role == "attended"
 
 
 def test_notes_only_below_heading():
-    notes = by_name()["notes"].notes()
-    assert [n["start"] for n in notes] == [date(2026, 3, 4), date(2026, 3, 4), date(2026, 3, 7)]
-    assert notes[1]["time"] == "11:00"
+    notes = records("notes")
+    assert [n.start.date() if n.start else n.day for n in notes] == [
+        date(2026, 3, 4), date(2026, 3, 4), date(2026, 3, 7)]
+    assert notes[0].shape == "days" and notes[1].start == at(4, "11:00")
+    assert all(n.role == "annotation" for n in notes)
 
 
 def test_activitywatch_falls_back_to_snapshots():
     aw = by_name()["activitywatch"]
-    lo = at(5, "00:00")
-    p = aw.presence(lo, lo + timedelta(days=1), timedelta(minutes=10))
-    assert p["covered"] == (at(5, "08:00"), at(5, "22:00"))
-    assert p["sessions"] == [(at(5, "09:30"), at(5, "11:30")), (at(5, "14:00"), at(5, "16:00"))]
-    # without joining, the 5 minute break splits the morning
-    assert len(aw.active(lo, lo + timedelta(days=1))) == 3
-    assert aw.presence(at(3, "00:00"), at(4, "00:00"), timedelta(0)) is None
-
-
-def test_activitywatch_details_stay_out_of_ai_evidence():
-    aw = by_name()["activitywatch"]
-    d = aw.detail(at(5, "09:00"), at(5, "12:00"))
-    assert d["active_seconds"] == 115 * 60
-    assert [(a["app"], a["seconds"]) for a in d["apps"]] == [("Editor", 5400), ("Browser", 1500)]
-    assert aw.describe([{"t": at(5, "10:00")}]) == {}
+    recs = aw.records(at(5, "00:00"), at(6, "00:00"))
+    pres = [r for r in recs if r.role == "presence"]
+    assert len(pres) == 4 and sum(r.attrs["state"] == "active" for r in pres) == 3
+    ctx = [r for r in recs if r.role == "context"]
+    assert [(r.attrs["app"], r.text) for r in ctx][0] == ("Editor", "api.py")
+    assert aw.records(at(5, "00:00"), at(6, "00:00"), roles={"context"}) == ctx
+    assert aw.llm == "none"

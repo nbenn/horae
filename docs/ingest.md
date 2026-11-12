@@ -1,8 +1,8 @@
 # Ingest: from data streams to a timeline
 
-Status: **design, for review.** Nothing here is implemented yet except where
-noted; `docs/plugins.md` describes the current (first-draft) code and will be
-rewritten against this page.
+Code: `horae/ingest.py` (the record), `horae/sources/` (the plugins),
+`horae/timeline.py` (harmonize), `horae/collect.py` (ingestion runs). How to
+write a plugin: `docs/plugins.md`.
 
 horae reads many kinds of activity data: agent transcripts, forge activity,
 calendars, call logs, desktop activity, notes, and whatever plugins add. Each
@@ -167,15 +167,19 @@ over the suggestion pass and the sources):
 
 ## Privacy
 
-Set per source in `horae.toml` (`llm = "none" | "summary" | "full"`, default
-`summary`), lowered per record. What the AI step gets, per block:
+Set per source in `horae.toml` (`llm = "none" | "summary" | "full"`), lowered
+per record. The default is `summary`, except for the built-ins whose details
+the AI step has always seen (`claude`, `github`: `full`) and `activitywatch`
+(`none`). What the AI step gets of `work` records, per block and source:
 
 - `none`: nothing;
-- `summary`: counts per `type`, and the `subject` keys;
-- `full`: also each record's `text` with its time.
+- `summary`: counts per `type`, and the `repos`, `workspaces` and `topics`;
+- `full`: also each record's `text`, as `HH:MM type [repo topic]: text`.
 
-`data` is never sent, `context` and `presence` records never are (whatever the
-level), and the decision is made in one place rather than per source.
+A meeting's title is withheld (`(private)`) and an annotation left out when
+their level is `none`. `data` is never sent, `context` and `presence` records
+never are (whatever the level), and the decision is made in one place
+(`timeline.describe`) rather than per source.
 
 ## The built-in sources, as records
 
@@ -183,10 +187,10 @@ level), and the decision is made in one place rather than per source.
 |--------|--------------|---------|
 | `claude` | Claude Code transcripts (JSONL, per session), extracted over ssh | `work`, type `prompt` (your prompts, with `text`) or `agent` (the agent's turns, no text); subject `repo` from the working directory (sessions started at the projects root borrow the session's main repo), `workspace`, `topic` = task directory |
 | `github` | GraphQL search results via `gh` | `work`, type `commit`, `pr_opened`, `pr_review`, …; subject `repo`, `topic` = `#<n>`; `text` = title; ids in `commit:` / `issue:` |
-| `gcal` | iCal feed, recurring events expanded | `scheduled`, type `event`; subject `title`, `domains` (attendees); attrs from the invitation; id `event:<UID>:<recurrence>`; counts and conferencing in `data` |
-| `zoom` | usage CSV export | `attended`, type `call`; subject `title` = topic; attrs `participants` |
+| `gcal` | iCal feed, recurring events expanded | `scheduled`, type `event`; subject `title`, `domains` (attendees); attrs from the invitation; id `event:<UID>:<recurrence>` (snapshots collected before UIDs were kept: `gcal:<start>:<title>`); counts and conferencing in `data` |
+| `zoom` | usage CSV export | `attended`, type `call`; subject `title` = topic; attrs `participants`. A call not in the calendar becomes a meeting titled "topic (n participants)" |
 | `activitywatch` | AFK and window buckets (live API or snapshots) | AFK: `presence`, type `afk`, `state`; windows: `context`, type `window`, attrs `app`, `text` = window title (llm `none` by default, and `context` is never sent anyway) |
-| `notes` | Markdown list items in `data/notes.md` | `annotation`, type `note`: `day`/`until` for whole days, `start` for a time of day; `text` |
+| `notes` | Markdown list items in `data/notes.md` | `annotation`, type `note`: `day`/`until` for whole days, `start` (and `end`) for a time of day; `text` |
 
 Two of them as examples, native input first:
 
@@ -224,10 +228,10 @@ Three ways, all producing records:
   JSON Lines for a date range; horae validates them and stores them.
 - **folder** (`type = "jsonl"`): `*.jsonl(.gz)` files other tools drop or push
   into a folder, read when the timeline is built.
-- **Python class** (subclass of `RecordSource`): `fetch(frm, to)` returns
-  records, or keeps the native data in `raw/<source>/` and `convert()` derives
-  records from it when read, so improving a conversion doesn't need a
-  re-fetch.
+- **Python class** (subclass of `horae.sources.Source`): `fetch(frm, to)`
+  returns records, or keeps the native data in `raw/<source>/` and
+  `convert()` derives records from it when read, so improving a conversion
+  doesn't need a re-fetch. All six built-ins work the second way.
 
 Registered by name through the `horae.sources` entry point group, or referenced
 as `"package.module:Class"`. The JSON Schema is printed by
@@ -235,20 +239,36 @@ as `"package.module:Class"`. The JSON Schema is printed by
 
 ## Ingestion runs
 
-Planned (today `python -m horae collect NAME|all FROM TO` is the only trigger,
-for a range you choose, and drafts only pick up new data when regenerated):
+Collecting is explicit; nothing fetches in the background on its own, since
+collectors reach out to APIs and other machines.
 
-- each source keeps a cursor (`records/<source>/state.json`: collected
-  through which date, when);
-- `collect all` without dates fetches each source from its cursor (minus a
-  day or two of overlap; dedupe makes that safe) to now;
-- the web app gets a Refresh button and refreshes stale sources when a week is
-  opened, then offers to regenerate the unlocked days;
-- optionally a scheduled job (launchd, cron, a systemd timer) runs `collect
-  all`.
+- **Cursors**: every successful collection records how far a source (or the
+  backend's booking history) has been collected, in
+  `data/records/cursors.json`.
+- **CLI**: `python -m horae collect NAME|all [FROM [TO]]`. Without dates each
+  target runs from its cursor minus two days (dedupe makes the overlap safe;
+  30 days back the first time) to today. With `all`, a failing source doesn't
+  stop the others; failures are listed at the end.
+- **Web app**: "Refresh data" runs `collect all` that way in the background,
+  shows progress, then offers to regenerate the week (drafts only pick up new
+  data when regenerated, which discards edits on unlocked days).
+- **Scheduled**: any scheduler can run the CLI, e.g. a launchd agent
+  (`~/Library/LaunchAgents/horae.collect.plist`):
 
-Folder and `convert()` sources need no run: they are read whenever the
-timeline is built.
+  ```xml
+  <plist version="1.0"><dict>
+    <key>Label</key><string>horae.collect</string>
+    <key>WorkingDirectory</key><string>/path/to/horae</string>
+    <key>ProgramArguments</key>
+    <array><string>.venv/bin/python</string><string>-m</string><string>horae</string>
+           <string>collect</string><string>all</string></array>
+    <key>StartCalendarInterval</key><dict><key>Hour</key><integer>18</integer></dict>
+  </dict></plist>
+  ```
+
+Folder and `convert()` sources need no run for their local files: they are
+read whenever the timeline is built (the `notes` file, Zoom exports, files
+dropped into a `jsonl` folder, the ActivityWatch server).
 
 ## Versioning
 
@@ -265,5 +285,7 @@ Records newer than the running horae are rejected. Native snapshots in
 - Should `work` records carry a weight (a 4-hour batch job vs. one keystroke),
   or is density of records enough?
 - Should the timeline be cached on disk, or always rebuilt (it is cheap today)?
-- `booked` records from another tracker: blocks like submitted entries, or
-  suggestions to confirm?
+- `booked` records from another tracker: for now their time is carved out of
+  suggested work (no block, a flag says so). Should they rather become blocks
+  to confirm?
+- Should "Refresh data" also run when a week is opened and the data is stale?

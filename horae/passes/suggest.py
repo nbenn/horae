@@ -1,11 +1,11 @@
-"""The deterministic suggestion pass: a week of time blocks from the raw
-signals of all configured sources.
+"""The deterministic suggestion pass: a week of time blocks from the timeline
+(horae/timeline.py: all sources' records, harmonized).
 
 It decides when you worked, how long each day was and which project each
-block belongs to: working time from evidence (gaps <= 30m), restricted to desk
-sessions where a presence source covers the day; meetings from the calendar,
-with actual times from call records, snapped to the half-hour grid and mapped
-via past bookings of the same title. Picking tasks is heuristic (repo name vs.
+block belongs to: working time from `work` records (gaps <= 30m), restricted
+to desk sessions where a presence source covers the day; meetings (with
+actual times from calls) snapped to the half-hour grid and mapped via past
+bookings of the same title. Picking tasks is heuristic (repo name vs.
 recently used task names) and refined by the AI step.
 
 CLI: python -m horae suggest MONDAY  (writes data/suggestions/<monday>.json)
@@ -14,11 +14,10 @@ CLI: python -m horae suggest MONDAY  (writes data/suggestions/<monday>.json)
 
 import json
 import os
-import re
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 
-from .. import backends, sources
+from .. import backends, sources, timeline
 from ..blocks import (MAX_BLOCK, SLOT, TZ, hours, resolve_overlaps, round_slot, snap,
                       split_block, subtract)
 from ..config import Projects, data_dir
@@ -27,24 +26,21 @@ BIN = timedelta(minutes=5)
 FILL_GAP = timedelta(minutes=15)   # gaps up to this count as active
 SPAN_GAP = timedelta(minutes=30)   # active bins closer than this form one span
 DESK_GAP = timedelta(minutes=10)   # away periods up to this don't end a desk session
-# whole words only: "day off" is a day off, "worked offline" is not
-OOO = re.compile(r"\b(vacation|ooo|out of office|sick|holidays?|off)\b", re.I)
+HISTORY_DAYS = 365                 # past meetings considered for their bookings
 
 
 # --- history --------------------------------------------------------------
 
-def meeting_history(cal, hist):
+def meeting_history(meetings, hist):
     """Most common booking (list, task) overlapping past occurrences of each
-    calendar event title."""
+    meeting title."""
     votes = defaultdict(Counter)
-    for ev in cal:
-        if ev["all_day"] or ev.get("my_status") == "declined":
-            continue
-        dur = ev["end"] - ev["start"]
+    for m in meetings:
+        dur = m["end"] - m["start"]
         for h in hist:
-            ov = min(ev["end"], h["end"]) - max(ev["start"], h["start"])
+            ov = min(m["end"], h["end"]) - max(m["start"], h["start"])
             if dur and ov >= dur / 2:
-                votes[ev["summary"]][(h["list_id"], h["task_id"], h["task"])] += 1
+                votes[m["title"]][(h["list_id"], h["task_id"], h["task"])] += 1
     return {k: v.most_common(1)[0] for k, v in votes.items()}
 
 
@@ -83,8 +79,8 @@ def activity_bins(events, day):
     lo = datetime.combine(day, datetime.min.time(), TZ)
     bins = defaultdict(Counter)
     for e in events:
-        if e["t"].date() == day:
-            bins[int((e["t"] - lo) / BIN)][(e["project"], e["repo"])] += 1
+        if e.start.date() == day:
+            bins[int((e.start - lo) / BIN)][(e.project, e.repo)] += 1
     if not bins:
         return {}
     # normalise each bin to weight 1, then fill short gaps
@@ -181,102 +177,49 @@ def absorb_short(blocks, min_h=1.0):
     return out
 
 
-def ooo_days(cal, notes, days):
-    off = {}
-    for ev in cal:
-        if ev["all_day"] and OOO.search(ev["summary"]):
-            d = ev["start"].date()
-            while d < ev["end"].date():
-                off[d] = ev["summary"]
-                d += timedelta(days=1)
-    for n in notes:
-        if not n["time"] and OOO.search(n["text"]):
-            d = n["start"]
-            while d <= n["end"]:
-                off[d] = n["text"]
-                d += timedelta(days=1)
-    return {d: off[d] for d in days if d in off}
-
-
-def cancelled(ev, notes):
-    for n in notes:
-        if (n["start"] == ev["start"].date() and n["time"]
-                and ev["start"].strftime("%H:%M") == n["time"].zfill(5)
-                and "cancel" in n["text"].lower()):
-            return True
-    return ev.get("status") == "cancelled"
-
-
-def apply_zoom(day, blocks, zoom, flags):
-    """Zoom knows when calls actually happened. A call overlapping a calendar
-    meeting by at least half of the shorter of the two replaces that
-    meeting's times; a call without one becomes a meeting of its own, project
-    left open. Times are snapped to the half-hour grid."""
-    for z in zoom:
-        if z["start"].date() != day:
-            continue
-        s, e = snap(z["start"], z["end"])
-        best, best_ov = None, timedelta(0)
-        for b in blocks:
-            ov = min(b["end"], z["end"]) - max(b["start"], z["start"])
-            if ov > best_ov:
-                best, best_ov = b, ov
-        shorter = min(z["end"] - z["start"], best["end"] - best["start"]) if best else None
-        if best and best_ov >= shorter / 2:
-            if (best["start"], best["end"]) != (s, e):
-                flags.append(f"'{best['title']}' {best['start']:%H:%M}-{best['end']:%H:%M} "
-                             f"took {s:%H:%M}-{e:%H:%M} according to Zoom")
-            best.update(start=s, end=e, why=f"{best['why']}; actual times from Zoom")
-        else:
-            title = f"Zoom call ({z['participants']} participants)"
-            blocks.append(dict(start=s, end=e, kind="meeting", title=title,
-                               project=None, list_id=None, task_id=None, task=None,
-                               why=f"Zoom call not in the calendar ({z['topic']})"))
-            flags.append(f"Zoom call {s:%H:%M}-{e:%H:%M} isn't in the calendar")
-
-
-def suggest_day(day, events, cal, notes, projects, mhist, tasks, off, zoom=(), desk=None):
+def suggest_day(day, tl, projects, mhist, tasks, off, desk=None):
     flags = []
     if day in off:
         return dict(date=day.isoformat(), off=off[day], blocks=[], flags=[])
     blocks = []
-    # meetings
-    meetings = []
-    for ev in cal:
-        if (ev["start"].date() != day or ev["all_day"] or not ev["busy"]
-                or ev.get("my_status") == "declined"):
+    # meetings, already reconciled with calls, cancellations and declines
+    for m in tl.meetings():
+        if m["start"].date() != day:
             continue
-        if cancelled(ev, notes):
-            flags.append(f"skipped cancelled meeting '{ev['summary']}'")
-            continue
-        s, e = ev["start"], ev["end"]
-        meetings.append((s, e))
-        b = dict(start=s, end=e, kind="meeting", title=ev["summary"])
-        past = mhist.get(ev["summary"])
-        pid = projects.calendar(ev["summary"])
+        b = dict(start=m["start"], end=m["end"], kind="meeting", title=m["title"])
+        if m["llm"] == "none":
+            b["llm"] = "none"
+        past = mhist.get(m["title"])
+        pid = m["project"]
         if past and (pid is None or projects.by_list(past[0][0]) == pid):
             (lst, tid, name), n = past
             b.update(project=projects.by_list(lst), list_id=lst, task_id=tid,
                      task=name, why=f"booked like this {n}x before")
         elif pid:
             lst = projects.list_id(pid)
-            hint = projects.p[pid].get("task_hint")
+            hint = projects.p.get(pid, {}).get("task_hint")
             tid = next((t for t, n in tasks.get(lst, [])
                         if hint and n.strip().lower() == hint.lower()), None)
             b.update(project=pid, list_id=lst, task_id=tid, task=hint,
-                     why="calendar title pattern")
+                     why="title pattern")
         else:
             b.update(project=None, list_id=None, task_id=None, task=None,
                      why="unknown meeting")
+        if not m["scheduled"]:
+            b["why"] += f"; {m['source']} {m['type']} not in the calendar"
+        elif m["corrected_by"]:
+            b["why"] += f"; actual times from {m['corrected_by']}"
         blocks.append(b)
-    apply_zoom(day, blocks, zoom, flags)
-    # all meetings on the half-hour grid (Zoom times already are)
+    flags += tl.flags(day)
+    # all meetings on the half-hour grid
     for b in blocks:
         b["start"], b["end"] = snap(b["start"], b["end"])
     blocks = resolve_overlaps(blocks, flags)
-    meetings = [(b["start"], b["end"]) for b in blocks]
+    # time booked elsewhere is carved out like meetings, without a block
+    taken = [(b["start"], b["end"]) for b in blocks] + \
+        [snap(e.start, e.end) for e in tl.booked() if e.start.date() == day]
     # work
-    evidence = activity_bins(events, day)
+    evidence = activity_bins(tl.work(), day)
     bins = desk_bins(evidence, desk, flags)
     act = Counter()
     for c in bins.values():
@@ -286,7 +229,7 @@ def suggest_day(day, events, cal, notes, projects, mhist, tasks, off, zoom=(), d
         s, e = round_slot(s), round_slot(e)
         if e <= s:
             e = s + SLOT
-        for a, b in subtract((s, e), sorted(meetings)):
+        for a, b in subtract((s, e), sorted(taken)):
             for x, y in split_block(round_slot(a), round_slot(b)):
                 w = Counter()
                 for t, c in bins.items():
@@ -310,15 +253,12 @@ def suggest_day(day, events, cal, notes, projects, mhist, tasks, off, zoom=(), d
                     why="activity"))
     blocks = absorb_short(sorted(blocks, key=lambda b: b["start"]))
     blocks = resolve_overlaps(blocks, flags)
-    total =sum(hours(b["end"] - b["start"]) for b in blocks)
+    total = sum(hours(b["end"] - b["start"]) for b in blocks)
     if total > 10:
         flags.append(f"long day ({total:.1f}h)")
     for b in blocks:
         if b["project"] is None:
             flags.append(f"no project for '{b.get('title') or b['repos']}'")
-    for n in notes:
-        if n["start"] <= day <= n["end"] and "cancel" not in n["text"].lower():
-            flags.append(f"note: {n['text']}")
     return dict(date=day.isoformat(), blocks=blocks, flags=flags,
                 activity_hours={str(k): round(v, 2) for k, v in act.items()},
                 activity=spans(evidence, BIN),
@@ -326,25 +266,12 @@ def suggest_day(day, events, cal, notes, projects, mhist, tasks, off, zoom=(), d
                 if desk else None)
 
 
-def desk_sessions(srcs, day):
-    """Desk sessions of `day` from the first presence source with data: times
-    the desktop was in use, joined across short breaks, and the span the
-    source covered. None without data."""
+def desk_sessions(tl, day):
+    """Desk sessions of `day` (times the desktop was in use, joined across
+    short breaks) and the span the presence source covered; None without
+    data."""
     lo = datetime.combine(day, datetime.min.time(), TZ)
-    for src in srcs:
-        p = src.presence(lo, lo + timedelta(days=1), DESK_GAP)
-        if p:
-            loc = lambda iv: [(s.astimezone(TZ), e.astimezone(TZ)) for s, e in iv]
-            return dict(sessions=loc(p["sessions"]), covered=loc([p["covered"]])[0])
-    return None
-
-
-def gather(srcs, projects):
-    """All sources' signals: evidence, meetings, notes, calls."""
-    return ([e for s in srcs for e in s.evidence(projects)],
-            [m for s in srcs for m in s.meetings()],
-            [n for s in srcs for n in s.notes()],
-            [c for s in srcs for c in s.calls()])
+    return tl.presence(lo, lo + timedelta(days=1), DESK_GAP)
 
 
 def build(monday):
@@ -352,15 +279,17 @@ def build(monday):
     days = [monday + timedelta(days=i) for i in range(7)]
     projects = Projects()
     srcs = sources.load()
-    events, cal, notes, zoom = gather(srcs, projects)
-    hist = backends.load().history()
     start = datetime.combine(monday, datetime.min.time(), TZ)
-    mhist = meeting_history([c for c in cal if c["start"] < start],
-                            [h for h in hist if h["start"] < start])
+    end = start + timedelta(days=7)
+    tl = timeline.build(start, end, srcs=srcs, projects=projects)
+    # past meetings, to map them like they were booked before
+    past = timeline.build(start - timedelta(days=HISTORY_DAYS), start, srcs=srcs, projects=projects,
+                          roles={"scheduled", "attended", "annotation"})
+    hist = backends.load().history()
+    mhist = meeting_history(past.meetings(), [h for h in hist if h["start"] < start])
     tasks = recent_tasks(hist, start)
-    off = ooo_days(cal, notes, days)
-    return [suggest_day(d, events, cal, notes, projects, mhist, tasks, off, zoom,
-                        desk_sessions(srcs, d))
+    off = {d: r for d, r in tl.absent().items() if d in days}
+    return [suggest_day(d, tl, projects, mhist, tasks, off, desk_sessions(tl, d))
             for d in days]
 
 

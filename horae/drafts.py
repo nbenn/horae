@@ -29,7 +29,7 @@ def new_draft(monday):
                 list_id=b.get("list_id"), task_id=b.get("task_id"),
                 task=b.get("task"), title=b.get("title"),
                 repos=b.get("repos", []), why=b.get("why"),
-                clickup_id=None))
+                clickup_id=None, **({"llm": b["llm"]} if b.get("llm") else {})))
         meta.append(dict(date=d["date"], off=d.get("off"), flags=d["flags"],
                          activity=[[a.isoformat(), b.isoformat()]
                                    for a, b in d.get("activity", [])]))

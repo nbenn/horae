@@ -5,10 +5,14 @@
   python -m horae ai MONDAY [--dump]         AI task assignment for a week's draft
                                              (prints it, changes nothing; --dump
                                              shows the request instead)
-  python -m horae collect NAME|all FROM TO   refresh raw data of a source (or
-                                             "backend" for the booking history)
-  python -m horae schema                     JSON Schema of the ingest format
-                                             (docs/plugins.md)
+  python -m horae collect NAME|all [FROM [TO]]
+                                             refresh the data of a source (or
+                                             "backend" for the booking history);
+                                             without dates from where the last
+                                             run ended (30 days back the first
+                                             time) to today
+  python -m horae schema                     JSON Schema of a record (the
+                                             ingest format, docs/ingest.md)
 
 Run from the repository root (config/ and data/ are relative to it).
 """
@@ -17,22 +21,19 @@ import json
 import sys
 
 
-def collect(name, frm, to):
-    from . import backends, sources
-    from .ingest import IngestError
-    targets = {s.name: s for s in sources.load()}
-    targets["backend"] = backends.load()
-    names = list(targets) if name == "all" else [name]
-    for n in names:
-        if n not in targets:
-            sys.exit(f"unknown source '{n}'; configured: {', '.join(targets)}")
-        try:
-            targets[n].collect(frm, to)
-        except NotImplementedError as e:
-            if name != "all":
-                sys.exit(str(e))
-        except (IngestError, RuntimeError) as e:
-            sys.exit(f"{n}: {e}")
+def collect(name, frm=None, to=None):
+    from .collect import run
+    try:
+        res = run(name, frm, to)
+    except KeyError as e:
+        sys.exit(e.args[0])
+    failed = False
+    for r in res:
+        if r["state"] == "error" or (r["state"] == "skipped" and name != "all"):
+            failed = True
+            print(f"{r['name']}: {r.get('error') or r.get('reason')}", file=sys.stderr)
+    if failed:
+        sys.exit(1)
 
 
 def ai(monday, *flags):
