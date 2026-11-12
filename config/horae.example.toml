@@ -11,7 +11,9 @@ user = "12345678"           # your user id
 token_secret = "clickup-api-token"
 
 # Where drafts, snapshots and records are kept (docs/storage.md): "json"
-# (files under data/) or "sqlite" (one file, path = "data/horae.sqlite").
+# (files under data/), "sqlite" (one file, path = "data/horae.sqlite") or
+# "postgres" (dsn = "host=... dbname=...", or dsn_secret; needs
+# pip install 'horae[postgres]').
 [storage]
 type = "json"
 

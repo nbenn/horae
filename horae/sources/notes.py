@@ -34,6 +34,7 @@ class Notes(Source):
         """The notes file, "" if there is none."""
         p = self.opts.get("path")
         if p:
+            p = os.path.expanduser(p)
             if not os.path.exists(p):
                 return ""
             with open(p, encoding="utf-8") as f:

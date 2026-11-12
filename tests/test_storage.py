@@ -2,6 +2,8 @@
 on it (revisions, migrations, versions)."""
 
 import pathlib
+import threading
+import uuid
 from datetime import date
 from importlib.metadata import EntryPoint
 
@@ -10,19 +12,27 @@ import pytest
 from horae import drafts, sources, storage
 from horae.storage import ANY, Blobs, Conflict
 
+from .conftest import STORES
+
 MON = date(2026, 3, 2)
 
 
-@pytest.fixture(params=["json", "sqlite"])
+@pytest.fixture(params=list(STORES))
 def spec(request, tmp_path):
+    if request.param == "postgres":
+        yield dict(STORES["postgres"], schema=f"horae_t_{uuid.uuid4().hex[:12]}", keep=3)
+        return
     path = tmp_path if request.param == "json" else tmp_path / "h.sqlite"
-    return dict(type=request.param, path=str(path), keep=3)
+    yield dict(type=request.param, path=str(path), keep=3)
 
 
 @pytest.fixture
 def fresh(spec):
-    """An empty store of each type."""
-    return storage.make(**spec)
+    """An empty store of each type (a Postgres one is dropped afterwards)."""
+    s = storage.make(**spec)
+    yield s
+    if hasattr(s, "drop"):
+        s.drop()
 
 
 def test_documents_and_optimistic_concurrency(fresh):
@@ -52,6 +62,28 @@ def test_two_instances_on_one_store_conflict(fresh, spec):
     with pytest.raises(Conflict):
         fresh.write(MON, dict(a, blocks=["from a"]))
     assert fresh.read(MON)["blocks"] == ["from b"]
+
+
+def test_concurrent_writers_from_one_revision_one_wins(fresh, spec):
+    rev = fresh.put_doc("drafts", "w", dict(n=0))
+    stores = [storage.make(**spec) for _ in range(8)]   # like separate processes
+    results = []
+
+    def write(i):
+        try:
+            stores[i].put_doc("drafts", "w", dict(n=i + 1), expect=rev)
+            results.append(i + 1)
+        except Conflict:
+            results.append("conflict")
+
+    threads = [threading.Thread(target=write, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    winners = [r for r in results if r != "conflict"]
+    assert len(winners) == 1 and results.count("conflict") == 7
+    assert fresh.get_doc("drafts", "w")[0] == dict(n=winners[0])
 
 
 def test_earlier_versions_are_kept(fresh):

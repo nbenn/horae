@@ -171,7 +171,8 @@ def matching(names, pattern):
 
 
 TYPES = {"json": "horae.storage.jsonfiles:JsonFiles",
-         "sqlite": "horae.storage.sqlite:SQLite"}
+         "sqlite": "horae.storage.sqlite:SQLite",
+         "postgres": "horae.storage.postgres:Postgres"}
 ENTRY_POINTS = "horae.storage"
 
 

@@ -214,6 +214,11 @@ def pytest_unconfigure(config):
 
 STORES = {"json": dict(type="json", path=DATA),
           "sqlite": dict(type="sqlite", path=os.path.join(ROOT, "sqlite", "horae.sqlite"))}
+# Postgres only where a server is given: HORAE_TEST_POSTGRES is a DSN (CI sets
+# one); each run uses a schema of its own and drops it afterwards
+PG = os.environ.get("HORAE_TEST_POSTGRES")
+if PG:
+    STORES["postgres"] = dict(type="postgres", dsn=PG, schema=f"horae_test_{os.getpid()}")
 
 
 @pytest.fixture(scope="session", autouse=True, params=list(STORES))
@@ -225,6 +230,8 @@ def store(request):
     storage.use(s)
     yield s
     storage.use(None)
+    if hasattr(s, "drop"):
+        s.drop()
 
 
 def clear(store):

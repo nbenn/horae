@@ -22,7 +22,8 @@ horae/
   timeline.py        harmonize: records of all sources -> the timeline
   collect.py         ingestion runs (CLI, the app's Refresh, cursors)
   backends/          billing backends (Backend base class; ClickUp)
-  storage/           all persistence (Store base class; JSON files, SQLite)
+  storage/           all persistence (Store base class; JSON files, SQLite,
+                     PostgreSQL)
   passes/suggest.py  deterministic suggestion pass
   passes/tidy.py     merge/split pass
   ai/assign.py       AI task/project assignment; ai/providers.py: model backends
@@ -212,7 +213,8 @@ suggested vs. final blocks, meant for deriving rules from the user's edits.
 Writes based on an outdated revision fail (409 in the app), so two processes
 or devices don't overwrite each other. `python -m horae drafts` lists weeks
 and versions, restores or deletes. The tests run once per store
-implementation (`store` fixture in `tests/conftest.py`).
+implementation (`store` fixture in `tests/conftest.py`; PostgreSQL too
+when `HORAE_TEST_POSTGRES` holds a DSN, as in CI).
 
 ## Secrets
 
