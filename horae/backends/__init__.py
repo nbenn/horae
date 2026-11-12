@@ -5,9 +5,9 @@ Configured under `[backend]` in horae.toml with a `type` (a built-in name
 from TYPES, or "package.module:Class") plus its own options.
 """
 
-from functools import cache
+from functools import cache, cached_property
 
-from ..config import data_dir, settings
+from ..config import settings
 from ..sources import instantiate
 
 
@@ -36,8 +36,11 @@ class Backend:
     def __init__(self, **opts):
         self.opts = opts
 
-    def raw(self, *parts):
-        return data_dir("raw", self.name, *parts)
+    @cached_property
+    def raw(self):
+        """Snapshots of this backend (horae.storage.Blobs)."""
+        from ..storage import Blobs
+        return Blobs(f"raw/{self.name}")
 
     def history(self):
         return []

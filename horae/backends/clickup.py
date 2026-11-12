@@ -1,7 +1,7 @@
 """ClickUp (API v2) as billing backend.
 
-The history snapshot is the raw API time entries of the user, in
-data/raw/clickup/entries.json.
+The history snapshot is the raw API time entries of the user, stored as
+raw/clickup/entries.json (for the JSON store data/raw/clickup/entries.json).
 
 Options:
   team          workspace (team) id
@@ -11,7 +11,6 @@ Options:
 """
 
 import json
-import os
 import re
 import sys
 import urllib.error
@@ -55,8 +54,10 @@ class ClickUp(Backend):
                          "&include_location_names=true")["data"]
 
     def _raw_history(self):
-        with open(self.raw("entries.json")) as f:
-            return json.load(f)
+        text = self.raw.text("entries.json")
+        if text is None:
+            raise RuntimeError("no booking history yet: run `python -m horae collect backend`")
+        return json.loads(text)
 
     def history(self):
         out = []
@@ -142,7 +143,4 @@ class ClickUp(Backend):
             nxt = min(d + timedelta(days=28), end + timedelta(days=1))
             entries += self._entries(day_ms(d), day_ms(nxt), tags=True)
             d = nxt
-        os.makedirs(self.raw(), exist_ok=True)
-        with open(self.raw("entries.json"), "w") as f:
-            json.dump(entries, f)
-        print(self.raw("entries.json"), len(entries), "entries")
+        print(self.raw.write("entries.json", json.dumps(entries)), len(entries), "entries")

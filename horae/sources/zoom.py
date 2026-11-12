@@ -1,5 +1,6 @@
 """Zoom calls with their actual times, from the web portal's usage export
-(Reports -> Usage -> Export as CSV, saved to data/raw/<name>/). Only covers
+(Reports -> Usage -> Export as CSV, saved to raw/<name>/ in the store:
+data/raw/<name>/ for the JSON store). Only covers
 meetings you hosted. Times in the export are in your profile's timezone.
 
 Records: `attended`, type `call`, subject title (the topic), attrs
@@ -11,7 +12,7 @@ Options:
 """
 
 import csv
-import glob
+import io
 from datetime import datetime, timedelta
 
 from ..blocks import TZ
@@ -24,8 +25,8 @@ class ZoomExport(Source):
 
     def convert(self):
         min_minutes = self.opts.get("min_minutes", 5)
-        for f in sorted(glob.glob(self.raw("*.csv"))):
-            with open(f, newline="", encoding="utf-8-sig") as fh:
+        for f in sorted(self.raw.names("*.csv")):
+            with io.StringIO(self.raw.text(f, encoding="utf-8-sig"), newline="") as fh:
                 for r in csv.DictReader(fh):
                     try:
                         s = datetime.strptime(r["Start time"], "%m/%d/%Y %I:%M:%S %p").replace(tzinfo=TZ)

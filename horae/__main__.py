@@ -11,6 +11,13 @@
                                              without dates from where the last
                                              run ended (30 days back the first
                                              time) to today
+  python -m horae drafts [MONDAY]            stored weeks, or the versions of
+                                             one week's draft
+  python -m horae drafts MONDAY --restore REV
+                                             make an earlier version current
+                                             (frozen blocks are kept)
+  python -m horae drafts MONDAY --delete     delete a week's draft (it is
+                                             created anew when next opened)
   python -m horae schema                     JSON Schema of a record (the
                                              ingest format, docs/ingest.md)
 
@@ -36,10 +43,33 @@ def collect(name, frm=None, to=None):
         sys.exit(1)
 
 
+def drafts(monday=None, *args):
+    from . import drafts, storage
+    if monday is None:
+        for w in storage.load().list_weeks():
+            print(w)
+        return
+    if args[:1] == ("--delete",):
+        storage.load().delete(monday)
+        print(f"deleted the draft of {monday}")
+        return
+    if args[:1] == ("--restore",) and len(args) == 2:
+        d = drafts.restore(monday, args[1])
+        print(f"restored {args[1]} of {monday} as revision {d['rev']}")
+        return
+    if args:
+        sys.exit(f"unknown arguments {' '.join(args)}\n{__doc__}")
+    vs = drafts.versions(monday)
+    if not vs:
+        sys.exit(f"no draft for {monday}")
+    for i, v in enumerate(vs):
+        print(f"{v['rev']:18} {v['saved']}{'  (current)' if i == 0 else ''}")
+
+
 def ai(monday, *flags):
-    from . import storage
+    from . import drafts
     from .ai.assign import assign, build_request
-    draft = storage.load().read(monday)
+    draft = drafts.read(monday)
     if draft is None:
         sys.exit(f"no draft for {monday}; open the week in the app first")
     if "--dump" in flags:
@@ -69,6 +99,8 @@ def main(argv):
         ai(*args)
     elif cmd == "collect":
         collect(*args)
+    elif cmd == "drafts":
+        drafts(*args)
     elif cmd == "schema":
         from .ingest import schema
         print(json.dumps(schema(), indent=1))

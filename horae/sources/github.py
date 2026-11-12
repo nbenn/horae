@@ -13,10 +13,7 @@ Options:
   login  the GitHub user
 """
 
-import glob
-import gzip
 import json
-import os
 import subprocess
 import sys
 from datetime import date, datetime, timedelta, UTC
@@ -152,18 +149,17 @@ class GitHub(Source):
         """One `work` record per event; ids in the shared `commit:` and
         `issue:` namespaces, so another source reporting the same commit
         counts once."""
-        for f in sorted(glob.glob(self.raw("*.jsonl.gz"))):
-            for line in gzip.open(f, "rt"):
-                e = json.loads(line)
-                if e["kind"] == "commit" and e.get("sha"):
-                    rid = f"commit:{e['repo']}:{e['sha']}"
-                else:
-                    rid = f"issue:{e['repo']}#{e.get('number')}:{e['kind']}:{e['ts']}"
-                yield Record(id=rid, start=parse_ts(e["ts"]), type=e["kind"], role="work",
-                             text=e.get("title"),
-                             subject=Subject(repo=e["repo"],
-                                             topic=f"#{e['number']}" if e.get("number") else None),
-                             data=dict(url=e.get("url")))
+        for _, line in self.raw.lines("*.jsonl.gz"):
+            e = json.loads(line)
+            if e["kind"] == "commit" and e.get("sha"):
+                rid = f"commit:{e['repo']}:{e['sha']}"
+            else:
+                rid = f"issue:{e['repo']}#{e.get('number')}:{e['kind']}:{e['ts']}"
+            yield Record(id=rid, start=parse_ts(e["ts"]), type=e["kind"], role="work",
+                         text=e.get("title"),
+                         subject=Subject(repo=e["repo"],
+                                         topic=f"#{e['number']}" if e.get("number") else None),
+                         data=dict(url=e.get("url")))
 
     def fetch(self, frm, to):
         login = self.opts["login"]
@@ -184,9 +180,6 @@ class GitHub(Source):
             e["ts"] = t.astimezone(UTC).isoformat()
         events = sorted((e for e in events if lo <= e["ts"][:10] < hi),
                         key=lambda e: e["ts"])
-        os.makedirs(self.raw(), exist_ok=True)
-        out = self.raw(f"{login}-{frm}_{to}.jsonl.gz")
-        with gzip.open(out, "wt") as f:
-            for e in events:
-                f.write(json.dumps(e) + "\n")
+        out = self.raw.write(f"{login}-{frm}_{to}.jsonl.gz",
+                             "".join(json.dumps(e) + "\n" for e in events))
         print(out, len(events), "events")

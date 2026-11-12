@@ -69,6 +69,18 @@ def test_edit_lock_and_refuse_overlaps(url):
     assert len(week["blocks"]) == len(blocks)
 
 
+def test_edits_from_a_stale_window_get_409(url):
+    _, week = call(url, "GET", f"/api/week?monday={MON}")
+    status, saved = call(url, "PUT", f"/api/week?monday={MON}",
+                         dict(blocks=week["blocks"][1:], rev=week["rev"]))
+    assert status == 200 and saved["rev"] != week["rev"]
+    status, err = call(url, "PUT", f"/api/week?monday={MON}",   # another window, still on the old rev
+                       dict(blocks=week["blocks"], rev=week["rev"]))
+    assert status == 409 and err["conflict"] and "changed elsewhere" in err["error"]
+    _, now = call(url, "GET", f"/api/week?monday={MON}")
+    assert now["rev"] == saved["rev"] and len(now["blocks"]) == len(week["blocks"]) - 1
+
+
 def test_submit_creates_tasks_and_entries_then_locks_the_week(url):
     fake = backends.load()
     fake.created.clear()
@@ -95,7 +107,7 @@ def test_submit_creates_tasks_and_entries_then_locks_the_week(url):
     assert kinds.count("entry") == len(week["blocks"])
     assert {c[2] for c in fake.created if c[0] == "task"} == {"pairing", "api"}
     d = res["draft"]
-    assert all(b["clickup_id"] for b in d["blocks"]) and len(d["locked_days"]) == 7
+    assert all(b["entry_id"] for b in d["blocks"]) and len(d["locked_days"]) == 7
 
 
 def test_submit_refuses_overlap_with_booked_entries(url):

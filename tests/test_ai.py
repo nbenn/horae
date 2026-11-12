@@ -24,7 +24,7 @@ def test_needs_ai_scopes():
     assert not ai.needs_ai(meeting, "all") and ai.needs_ai(work, "all") and ai.needs_ai(empty, "all")
     assert not ai.needs_ai(work, "gaps") and ai.needs_ai(empty, "gaps")
     assert not ai.needs_ai(dict(work, task_source="user"), "all")
-    assert not ai.needs_ai(dict(work, clickup_id="x"), "all")
+    assert not ai.needs_ai(dict(work, entry_id="x"), "all")
     assert not ai.needs_ai(work, "all", locked={"2026-03-03"})
 
 

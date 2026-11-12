@@ -16,9 +16,9 @@ from datetime import date, datetime, timedelta, UTC
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from .. import backends, drafts, sources, timeline
+from .. import backends, drafts, sources, storage, timeline
 from ..blocks import TZ, seconds
-from ..config import Projects, data_dir
+from ..config import Projects
 from ..drafts import LOCK
 from ..passes.suggest import to_json
 from ..passes.tidy import tidy as tidy_pass
@@ -166,12 +166,12 @@ def submit(monday, progress=lambda done, total: None):
     backend = backends.load()
     with LOCK:
         d = drafts.read(monday)
-        todo = [b for b in d["blocks"] if not b.get("clickup_id")]
+        todo = [b for b in d["blocks"] if not b.get("entry_id")]
         bad = [b for b in todo if not b.get("list_id") or not (b.get("task_id") or b.get("task"))]
         if bad:
             raise RuntimeError(f"{len(bad)} block(s) without project or task")
         # never submit overlapping entries, also not against what's booked
-        mine = {b.get("clickup_id") for b in d["blocks"]}
+        mine = {b.get("entry_id") for b in d["blocks"]}
         spans = [(seconds(b["start"]), seconds(b["end"])) for b in d["blocks"]] + [
             (seconds(e["start"]), seconds(e["end"])) for e in existing_entries(monday)
             if e["id"] not in mine]
@@ -187,7 +187,7 @@ def submit(monday, progress=lambda done, total: None):
                     if key not in new_tasks:
                         new_tasks[key] = backend.create_task(b["list_id"], b["task"].strip())
                     b["task_id"] = new_tasks[key]
-                b["clickup_id"] = backend.create_entry(b["start"], b["end"], b["task_id"])
+                b["entry_id"] = backend.create_entry(b["start"], b["end"], b["task_id"])
                 created += 1
                 progress(created, len(todo))
             # signed off: the whole week is locked (a day can be unlocked
@@ -247,13 +247,13 @@ class Handler(SimpleHTTPRequestHandler):
         if method == "GET" and p == "/api/desk/detail":
             return desk_detail(q["start"], q["end"])
         if method == "GET" and p == "/api/notes":
-            path = next((s.path() for s in sources.load() if hasattr(s, "path")),
-                        data_dir("notes.md"))
-            return dict(text=open(path).read() if os.path.exists(path) else "")
+            from ..sources.notes import Notes
+            return dict(text=next((s.text() for s in sources.load() if isinstance(s, Notes)), ""))
         if method == "POST" and p == "/api/regenerate":
             return drafts.load(monday, regenerate=True)
         if method == "PUT" and p == "/api/week":
-            return drafts.update_blocks(monday, self.body()["blocks"])
+            body = self.body()
+            return drafts.update_blocks(monday, body["blocks"], body.get("rev"))
         if method == "POST" and p in ("/api/ai/gaps", "/api/ai/all"):
             return ai_tasks(monday, p.rsplit("/", 1)[1])
         if method == "POST" and p == "/api/lock":
@@ -278,6 +278,8 @@ class Handler(SimpleHTTPRequestHandler):
             if res is None:
                 return self.send_json(dict(error="not found"), 404)
             self.send_json(res)
+        except storage.Conflict as e:
+            self.send_json(dict(error=str(e), conflict=True), 409)
         except Exception as e:
             self.send_json(dict(error=str(e)), 500)
 

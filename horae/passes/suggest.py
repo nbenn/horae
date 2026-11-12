@@ -8,19 +8,18 @@ actual times from calls) snapped to the half-hour grid and mapped via past
 bookings of the same title. Picking tasks is heuristic (repo name vs.
 recently used task names) and refined by the AI step.
 
-CLI: python -m horae suggest MONDAY  (writes data/suggestions/<monday>.json)
+CLI: python -m horae suggest MONDAY  (stores it as suggestions/<monday>)
 """
 
 
 import json
-import os
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 
-from .. import backends, sources, timeline
+from .. import backends, sources, storage, timeline
 from ..blocks import (MAX_BLOCK, SLOT, TZ, hours, resolve_overlaps, round_slot, snap,
                       split_block, subtract)
-from ..config import Projects, data_dir
+from ..config import Projects
 
 BIN = timedelta(minutes=5)
 FILL_GAP = timedelta(minutes=15)   # gaps up to this count as active
@@ -300,12 +299,10 @@ def to_json(x):
 def main(monday):
     monday = date.fromisoformat(monday)
     out = build(monday)
-    path = data_dir("suggestions", f"{monday}.json")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        json.dump(out, f, indent=1, default=to_json)
+    storage.load().put_doc("suggestions", monday.isoformat(),
+                           json.loads(json.dumps(out, default=to_json)))
     print_table(out, Projects())
-    print(f"\nwritten to {path}")
+    print(f"\nstored as suggestions/{monday}")
 
 
 def print_table(out, projects):

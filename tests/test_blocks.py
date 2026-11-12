@@ -43,7 +43,7 @@ def test_meeting_beats_work_and_work_is_split_around_it():
 
 
 def test_submitted_and_locked_beat_meetings():
-    sub = block(at(3, "10:00"), at(3, "11:00"), clickup_id="x")
+    sub = block(at(3, "10:00"), at(3, "11:00"), entry_id="x")
     meeting = block(at(3, "10:30"), at(3, "11:30"), kind="meeting")
     out = resolve_overlaps([meeting, sub])
     assert sub in out

@@ -52,7 +52,7 @@ timeout = 600           # seconds, the default
 run (or `collect editor 2026-03-01 2026-03-31` for a given one), with `{from}`
 and `{to}` replaced by ISO dates. It reads JSON Lines from stdout (blank lines
 are skipped) and stores them in
-`data/records/editor/<from>_<to>.jsonl.gz`. If the command exits non-zero or any
+`records/editor/<from>_<to>.jsonl.gz` in the store (for the JSON store under `data/`). If the command exits non-zero or any
 line is invalid, nothing is stored and the error names the line; the last
 lines of stderr are shown. The web app's "Refresh data" runs it too.
 
@@ -76,7 +76,7 @@ done
 ```toml
 [sources.inbox]
 type = "jsonl"
-path = "data/inbox"    # default: data/records/inbox/
+path = "data/inbox"    # default: records/inbox/ in the store
 ```
 
 Every `*.jsonl` and `*.jsonl.gz` file in the folder is read whenever the
@@ -86,11 +86,15 @@ can be dropped there. There is nothing to collect.
 ## A Python class
 
 Subclass `horae.sources.Source`. Options from `horae.toml` are in `self.opts`;
-`self.raw()` is the source's folder for native snapshots. Implement one of:
+`self.raw` holds the source's native snapshots in the store
+(`horae.storage.Blobs`, see [Storage](storage.md)): `names(pattern)`,
+`text(name)`, `lines(pattern)` and `write(name, text_or_bytes)`; names ending
+in `.gz` are compressed. Don't write files under `data/` yourself, so the
+source works with any store. Implement one of:
 
 - `fetch(frm, to)`: return records for a date range; horae validates and
   stores them, like a command's output.
-- `fetch(frm, to)` saving native data under `self.raw()` (returning None),
+- `fetch(frm, to)` saving native data with `self.raw.write()` (returning None),
   plus `convert()` yielding records from it whenever they are read. Improving
   the conversion then needs no re-fetch. The built-in sources work this way.
 - `convert()` alone, for local files you read as they are (the built-in

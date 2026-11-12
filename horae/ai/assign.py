@@ -137,7 +137,7 @@ def previous_streams(monday, list_ids, weeks=COHERENCE_WEEKS):
         if d is None:
             continue
         for b in d["blocks"]:
-            if b.get("clickup_id"):
+            if b.get("entry_id"):
                 continue  # already counted if the history is fresh
             s = datetime.fromisoformat(b["start"].replace("Z", "+00:00"))
             e = datetime.fromisoformat(b["end"].replace("Z", "+00:00"))
@@ -154,7 +154,7 @@ def needs_ai(b, scope, locked=()):
     """Blocks the AI may change. scope "gaps": only blocks missing a project
     or task; "all": everything the user hasn't set by hand. Never blocks on
     locked days or already submitted ones."""
-    if b.get("clickup_id") or b.get("task_source") == "user" or block_day(b) in locked:
+    if b.get("entry_id") or b.get("task_source") == "user" or block_day(b) in locked:
         return False
     missing = not b.get("list_id") or not (b.get("task_id") or b.get("task"))
     if scope == "gaps":

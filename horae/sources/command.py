@@ -7,10 +7,13 @@ command  runs an external program (any language) that prints records as JSON
          exits non-zero or any line is invalid. Options: command, timeout
          (seconds, default 600).
 jsonl    reads *.jsonl / *.jsonl.gz files of records dropped or pushed into a
-         folder (`path`, default data/records/<name>/), whenever the timeline
-         is built; nothing to collect.
+         folder (`path`; default: the store's blobs "records/<name>", for
+         the JSON store data/records/<name>/), whenever the timeline is
+         built; nothing to collect.
 """
 
+import glob
+import gzip
 import os
 import subprocess
 
@@ -35,9 +38,18 @@ class Command(Source):
 
 
 class Folder(Source):
-    def store_dir(self, *parts):
-        p = self.opts.get("path")
-        return os.path.join(p, *parts) if p else super().store_dir(*parts)
+    def record_files(self):
+        d = self.opts.get("path")
+        if not d:
+            return super().record_files()
+        fs = glob.glob(os.path.join(d, "*.jsonl")) + glob.glob(os.path.join(d, "*.jsonl.gz"))
+        out = []
+        for f in sorted(fs, key=lambda f: (os.path.getmtime(f), f)):
+            op = gzip.open if f.endswith(".gz") else open
+            with op(f, "rt", encoding="utf-8") as fh:
+                out.append((f, fh.read()))
+        return out
 
     def collect(self, frm, to):
-        raise NotImplementedError(f"source '{self.name}' reads files dropped into {self.store_dir()}")
+        where = self.opts.get("path") or f"records/{self.name}"
+        raise NotImplementedError(f"source '{self.name}' reads files dropped into {where}")

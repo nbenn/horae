@@ -22,7 +22,8 @@ horae/
   timeline.py        harmonize: records of all sources -> the timeline
   collect.py         ingestion runs (CLI, the app's Refresh, cursors)
   backends/          billing backends (Backend base class; ClickUp)
-  storage/           draft storage (Store base class; JSON files)
+  storage/           all persistence (Store base class; JSON files, SQLite,
+                     PostgreSQL)
   passes/suggest.py  deterministic suggestion pass
   passes/tidy.py     merge/split pass
   ai/assign.py       AI task/project assignment; ai/providers.py: model backends
@@ -30,6 +31,7 @@ horae/
   __main__.py        CLI: python -m horae serve|suggest|ai|collect|schema
 docs/ingest.md       the record format and the pipeline (roles, rules, privacy)
 docs/plugins.md      how to write a source plugin
+docs/storage.md      what is stored where; revisions, versions, migrations
 mkdocs.yml           docs site (GitHub Pages via .github/workflows/docs.yml)
 config/              personal config, git-ignored; *.example.* are templates
 data/                raw snapshots, records, drafts, feedback; git-ignored
@@ -79,8 +81,13 @@ classes document the interface:
 - `Backend` (`horae/backends/__init__.py`): booking `history`, `existing`
   entries, `tasks`, `resolve` pasted ids, and on sign-off `create_task` /
   `create_entry`.
-- `Store` (`horae/storage/__init__.py`): read/write a week's draft and its
-  feedback record.
+- `Store` (`horae/storage/__init__.py`, `docs/storage.md`): documents with
+  revisions (optimistic concurrency, earlier draft versions) and blobs. All
+  persistence goes through it: no module outside `horae/storage/` builds
+  paths under `data/` (a test checks). Sources use `self.raw` /
+  `self.collected` (`storage.Blobs`). Draft format changes bump
+  `drafts.SCHEMA` and add a migration in `drafts.MIGRATIONS`. Discovery also
+  via the entry point group `horae.storage`.
 - `Secrets` (`horae/secrets.py`): `get` a secret by name, None if missing.
 
 Keep personal data (ids, client names, paths, logins) out of the code and the
@@ -148,7 +155,7 @@ drafts only pick up new data when regenerated.
 ## Suggestions
 
 `python -m horae suggest MONDAY` builds a week of suggested blocks and writes
-`data/suggestions/<monday>.json`. Working time comes from evidence spans
+`suggestions/<monday>` in the store. Working time comes from evidence spans
 (gaps <= 30m), restricted to desk sessions where a presence source covered
 the day (a session with evidence within 30m counts in full, evidence while
 the desktop was idle is dropped, sessions without evidence are flagged).
@@ -197,11 +204,17 @@ backends: synthetic.new, else the Anthropic API, else the `claude` CLI (see
 
 ## Persistence
 
-Plain files under `data/` (git-ignored): raw source snapshots in `data/raw/`,
-one draft per week in `data/drafts/<monday>.json` (current blocks plus the
-`suggested` and `suggested_ai` snapshots), and on submission
-`data/feedback/<monday>.json` with suggested vs. final blocks, meant for
-deriving rules from the user's edits.
+Through the configured store (`docs/storage.md`); the default JSON store
+keeps plain files under `data/` (git-ignored): raw source snapshots in
+`data/raw/`, one draft per week in `data/drafts/<monday>.json` (current blocks
+plus the `suggested` and `suggested_ai` snapshots; earlier versions in
+`data/drafts/.history/`), and on submission `data/feedback/<monday>.json` with
+suggested vs. final blocks, meant for deriving rules from the user's edits.
+Writes based on an outdated revision fail (409 in the app), so two processes
+or devices don't overwrite each other. `python -m horae drafts` lists weeks
+and versions, restores or deletes. The tests run once per store
+implementation (`store` fixture in `tests/conftest.py`; PostgreSQL too
+when `HORAE_TEST_POSTGRES` holds a DSN, as in CI).
 
 ## Secrets
 

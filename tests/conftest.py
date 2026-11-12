@@ -5,10 +5,13 @@ The config is written in pytest_configure, before any horae module is
 imported, because the timezone and settings are read at import time. The
 billing backend is tests.fakes.FakeBackend: it reads history like ClickUp but
 never touches the network or the Keychain.
+
+The data is written through the storage API, and every test runs once per
+store implementation (the `store` fixture: JSON files, then SQLite).
 """
 
 import csv
-import gzip
+import io
 import json
 import os
 import shutil
@@ -37,11 +40,8 @@ def iso(t):
     return t.isoformat()
 
 
-def write_jsonl(path, rows):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with gzip.open(path, "wt") as f:
-        for r in rows:
-            f.write(json.dumps(r) + "\n")
+def write_jsonl(blobs, name, rows):
+    blobs.write(name, "".join(json.dumps(r) + "\n" for r in rows))
 
 
 def write_config():
@@ -129,8 +129,9 @@ echo ''
 ''')
 
 
-def write_data():
-    raw = os.path.join(DATA, "raw")
+def write_data(store):
+    from horae.storage import Blobs
+    raw = lambda name: Blobs(f"raw/{name}", store)
     # agent prompts: Tue 09:00-11:00 in the parser repo, every 5 minutes
     rows = []
     t = at(3, "09:00")
@@ -143,7 +144,7 @@ def write_data():
     rows.append(dict(type="user", timestamp=iso(at(3, "10:02")), sessionId="s1",
                      cwd="/work/parser", text="<command-name>/review</command-name>"
                      "<command-args>pr 7</command-args>"))
-    write_jsonl(os.path.join(raw, "claude", "dev-2026-03-06.jsonl.gz"), rows)
+    write_jsonl(raw("claude"), "dev-2026-03-06.jsonl.gz", rows)
     # GitHub: commits Tue, and Thu at 10:00 and 20:00
     gh = [dict(ts=iso(at(3, "10:40")), kind="commit", repo="acme/parser", number=7,
                title="Recover from errors", url="u1", sha="a"),
@@ -153,7 +154,7 @@ def write_data():
                title="API v2", url="u2"),
           dict(ts=iso(at(5, "20:00")), kind="commit", repo="acme/api", number=3,
                title="late agent commit", url="u2", sha="c")]
-    write_jsonl(os.path.join(raw, "github", "octocat-2026-02-23_2026-03-08.jsonl.gz"), gh)
+    write_jsonl(raw("github"), "octocat-2026-02-23_2026-03-08.jsonl.gz", gh)
     # calendar: a weekly ACME sync (booked last week), a team meeting, vacation Fri
     cal = []
     for day in (-4, 3):  # Tue 2026-02-24 and Tue 2026-03-03
@@ -165,26 +166,26 @@ def write_data():
     cal.append(dict(start="2026-03-06T00:00:00+01:00", end="2026-03-07T00:00:00+01:00",
                     all_day=True, summary="Vacation (OOO)", status="confirmed", busy=True,
                     my_status=None))
-    write_jsonl(os.path.join(raw, "gcal", "2026-02-01_2026-03-31.jsonl.gz"), cal)
+    write_jsonl(raw("gcal"), "2026-02-01_2026-03-31.jsonl.gz", cal)
     # Zoom: a call Wed not in the calendar, a solo call and a short one
-    os.makedirs(os.path.join(raw, "zoom"), exist_ok=True)
-    with open(os.path.join(raw, "zoom", "usage.csv"), "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["Topic", "Start time", "End time", "Participants"])
-        w.writerow(["Pairing", "03/04/2026 04:05:00 PM", "03/04/2026 04:50:00 PM", "2"])
-        w.writerow(["Alone", "03/04/2026 08:00:00 AM", "03/04/2026 09:00:00 AM", "1"])
-        w.writerow(["Blip", "03/04/2026 06:00:00 PM", "03/04/2026 06:02:00 PM", "3"])
+    f = io.StringIO()
+    w = csv.writer(f)
+    w.writerow(["Topic", "Start time", "End time", "Participants"])
+    w.writerow(["Pairing", "03/04/2026 04:05:00 PM", "03/04/2026 04:50:00 PM", "2"])
+    w.writerow(["Alone", "03/04/2026 08:00:00 AM", "03/04/2026 09:00:00 AM", "1"])
+    w.writerow(["Blip", "03/04/2026 06:00:00 PM", "03/04/2026 06:02:00 PM", "3"])
+    raw("zoom").write("usage.csv", "\ufeff" + f.getvalue())  # as Zoom exports it, with a BOM
     # ActivityWatch snapshot: Thu watched 08:00-22:00, desk use 09:30-11:30
     # (with a 5 minute break) and 14:00-16:00 (no evidence)
     afk = [dict(start=iso(at(5, "08:00")), end=iso(at(5, "22:00")), status="afk"),
            dict(start=iso(at(5, "09:30")), end=iso(at(5, "10:30")), status="not-afk"),
            dict(start=iso(at(5, "10:35")), end=iso(at(5, "11:30")), status="not-afk"),
            dict(start=iso(at(5, "14:00")), end=iso(at(5, "16:00")), status="not-afk")]
-    write_jsonl(os.path.join(raw, "activitywatch", "afk-2026-03-02_2026-03-08.jsonl.gz"), afk)
+    write_jsonl(raw("activitywatch"), "afk-2026-03-02_2026-03-08.jsonl.gz", afk)
     win = [dict(start=iso(at(5, "09:30")), end=iso(at(5, "10:30")), app="Editor", title="api.py"),
            dict(start=iso(at(5, "10:35")), end=iso(at(5, "11:00")), app="Browser", title="Docs"),
            dict(start=iso(at(5, "11:00")), end=iso(at(5, "11:30")), app="Editor", title="api.py")]
-    write_jsonl(os.path.join(raw, "activitywatch", "window-2026-03-02_2026-03-08.jsonl.gz"), win)
+    write_jsonl(raw("activitywatch"), "window-2026-03-02_2026-03-08.jsonl.gz", win)
     # booking history (ClickUp's raw format)
     def entry(eid, s, e, tid, name, lst, lname):
         return dict(id=eid, start=str(int(s.timestamp() * 1000)),
@@ -194,20 +195,16 @@ def write_data():
     hist = [entry("h1", at(-4, "14:00"), at(-4, "14:45"), "T2", "Meetings", "L1", "ACME list"),
             entry("h2", at(-3, "09:00"), at(-3, "12:00"), "T1", "parser", "L1", "ACME list"),
             entry("h3", at(-2, "09:00"), at(-2, "10:00"), "T3", "Admin", "L3", "Admin list")]
-    os.makedirs(os.path.join(raw, "clickup"), exist_ok=True)
-    with open(os.path.join(raw, "clickup", "entries.json"), "w") as f:
-        json.dump(hist, f)
-    with open(os.path.join(DATA, "notes.md"), "w") as f:
-        f.write("# Notes\n\n- 2026-01-01: before the heading, ignored\n\n## Notes\n\n"
-                "- 2026-03-04: worked offline on slides\n"
-                "- 2026-03-04 11:00: Team weekly cancelled\n"
-                "- 2026-03-07: day off\n")
+    raw("clickup").write("entries.json", json.dumps(hist))
+    Blobs("", store).write("notes.md", "# Notes\n\n- 2026-01-01: before the heading, ignored\n\n"
+                           "## Notes\n\n- 2026-03-04: worked offline on slides\n"
+                           "- 2026-03-04 11:00: Team weekly cancelled\n"
+                           "- 2026-03-07: day off\n")
 
 
 def pytest_configure(config):
     write_config()
     write_collector()
-    write_data()
     os.environ["HORAE_CONFIG"] = CONFIG
 
 
@@ -215,11 +212,50 @@ def pytest_unconfigure(config):
     shutil.rmtree(ROOT, ignore_errors=True)
 
 
+STORES = {"json": dict(type="json", path=DATA),
+          "sqlite": dict(type="sqlite", path=os.path.join(ROOT, "sqlite", "horae.sqlite"))}
+# Postgres only where a server is given: HORAE_TEST_POSTGRES is a DSN (CI sets
+# one); each run uses a schema of its own and drops it afterwards
+PG = os.environ.get("HORAE_TEST_POSTGRES")
+if PG:
+    STORES["postgres"] = dict(type="postgres", dsn=PG, schema=f"horae_test_{os.getpid()}")
+
+
+@pytest.fixture(scope="session", autouse=True, params=list(STORES))
+def store(request):
+    """The synthetic world in one store implementation, made the active one."""
+    from horae import storage
+    s = storage.make(**STORES[request.param])
+    write_data(s)
+    storage.use(s)
+    yield s
+    storage.use(None)
+    if hasattr(s, "drop"):
+        s.drop()
+
+
+def clear(store):
+    for kind in ("drafts", "feedback"):
+        for k in store.doc_keys(kind):
+            store.delete_doc(kind, k)
+
+
 @pytest.fixture
-def clean_drafts():
+def clean_drafts(store):
     """No drafts or feedback before (and after) the test."""
-    for d in ("drafts", "feedback"):
-        shutil.rmtree(os.path.join(DATA, d), ignore_errors=True)
+    clear(store)
     yield
-    for d in ("drafts", "feedback"):
-        shutil.rmtree(os.path.join(DATA, d), ignore_errors=True)
+    clear(store)
+
+
+def serve(port=8791, store="json"):
+    """A throwaway app on the synthetic world (preview config `horae-test`)."""
+    write_config()
+    write_collector()
+    os.environ["HORAE_CONFIG"] = CONFIG
+    from horae import storage
+    from horae.__main__ import main
+    s = storage.make(**STORES[store])
+    write_data(s)
+    storage.use(s)
+    main(["serve", str(port)])

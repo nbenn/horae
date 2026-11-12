@@ -46,3 +46,29 @@ jobs:
           /tmp/wheel/bin/pip install dist/*.whl
           cd /tmp && /tmp/wheel/bin/horae --help
           /tmp/wheel/bin/python -c "import horae.web, os; assert os.path.exists(os.path.join(os.path.dirname(horae.web.__file__), 'static', 'app.js'))"
+
+  # the whole suite once more against a real PostgreSQL (the postgres store)
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: horae
+          POSTGRES_PASSWORD: horae   # a throwaway container
+          POSTGRES_DB: horae
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U horae" --health-interval 2s
+          --health-timeout 5s --health-retries 15
+    env:
+      HORAE_TEST_POSTGRES: postgresql://horae:horae@localhost:5432/horae
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e '.[dev,postgres]'
+      - run: pytest -q

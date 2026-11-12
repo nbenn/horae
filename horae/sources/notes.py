@@ -10,7 +10,8 @@ a time, a point in time (an interval with an end time). Whether a note means
 a day off or a cancellation is decided when the timeline is built.
 
 Options:
-  path  the notes file (default data/notes.md)
+  path  the notes file (default: notes.md in the store, for the JSON store
+        data/notes.md)
 """
 
 import os
@@ -18,8 +19,8 @@ import re
 from datetime import date, datetime, time
 
 from ..blocks import TZ
-from ..config import data_dir
 from ..ingest import Record
+from ..storage import Blobs
 from . import Source
 
 RX = re.compile(r"^- (\d{4}-\d{2}-\d{2})(?:\.\.(\d{4}-\d{2}-\d{2}))?"
@@ -29,14 +30,20 @@ RX = re.compile(r"^- (\d{4}-\d{2}-\d{2})(?:\.\.(\d{4}-\d{2}-\d{2}))?"
 class Notes(Source):
     roles = {"annotation"}
 
-    def path(self):
-        return self.opts.get("path") or data_dir("notes.md")
+    def text(self):
+        """The notes file, "" if there is none."""
+        p = self.opts.get("path")
+        if p:
+            p = os.path.expanduser(p)
+            if not os.path.exists(p):
+                return ""
+            with open(p, encoding="utf-8") as f:
+                return f.read()
+        return Blobs("").text("notes.md") or ""
 
     def convert(self):
-        if not os.path.exists(self.path()):
-            return
         in_notes = False
-        for line in open(self.path()):
+        for line in self.text().splitlines():
             if line.startswith("## Notes"):
                 in_notes = True
             m = RX.match(line.strip()) if in_notes else None

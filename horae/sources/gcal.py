@@ -15,10 +15,7 @@ Options:
   url_secret  name of the secret holding the iCal URL
 """
 
-import glob
-import gzip
 import json
-import os
 import urllib.request
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
@@ -75,26 +72,25 @@ class GoogleCalendar(Source):
     roles = {"scheduled"}
 
     def convert(self):
-        for f in sorted(glob.glob(self.raw("*.jsonl.gz"))):
-            for line in gzip.open(f, "rt"):
-                e = json.loads(line)
-                start, end = datetime.fromisoformat(e["start"]), datetime.fromisoformat(e["end"])
-                if e.get("uid"):
-                    rid = f"event:{e['uid']}:{e.get('recurrence') or e['start']}"
-                else:
-                    rid = f"gcal:{start.astimezone(UTC).isoformat()}:{e['summary']}"
-                when = dict(start=start, end=end)
-                if e["all_day"]:
-                    last = end.date() - timedelta(days=1) if end.date() > start.date() else start.date()
-                    when = dict(day=start.date(), until=last)
-                status = e.get("status")
-                yield Record(
-                    id=rid, type="event", role="scheduled", **when,
-                    subject=Subject(title=e["summary"], domains=sorted(e.get("attendee_domains") or {})),
-                    attrs=dict(all_day=e["all_day"], busy=e.get("busy", True),
-                               response=RESPONSES.get(e.get("my_status")),
-                               status=status if status in ("confirmed", "tentative", "cancelled") else None),
-                    data={k: e[k] for k in ("organizer_domain", "n_attendees", "video") if k in e})
+        for _, line in self.raw.lines("*.jsonl.gz"):
+            e = json.loads(line)
+            start, end = datetime.fromisoformat(e["start"]), datetime.fromisoformat(e["end"])
+            if e.get("uid"):
+                rid = f"event:{e['uid']}:{e.get('recurrence') or e['start']}"
+            else:
+                rid = f"gcal:{start.astimezone(UTC).isoformat()}:{e['summary']}"
+            when = dict(start=start, end=end)
+            if e["all_day"]:
+                last = end.date() - timedelta(days=1) if end.date() > start.date() else start.date()
+                when = dict(day=start.date(), until=last)
+            status = e.get("status")
+            yield Record(
+                id=rid, type="event", role="scheduled", **when,
+                subject=Subject(title=e["summary"], domains=sorted(e.get("attendee_domains") or {})),
+                attrs=dict(all_day=e["all_day"], busy=e.get("busy", True),
+                           response=RESPONSES.get(e.get("my_status")),
+                           status=status if status in ("confirmed", "tentative", "cancelled") else None),
+                data={k: e[k] for k in ("organizer_domain", "n_attendees", "video") if k in e})
 
     def fetch(self, frm, to):
         import icalendar
@@ -105,9 +101,5 @@ class GoogleCalendar(Source):
         evs = recurring_ical_events.of(cal).between(start, end + timedelta(days=1))
         me = self.opts["email"].lower()
         rows = sorted((convert(e, me) for e in evs), key=lambda r: r["start"])
-        os.makedirs(self.raw(), exist_ok=True)
-        out = self.raw(f"{frm}_{to}.jsonl.gz")
-        with gzip.open(out, "wt") as f:
-            for r in rows:
-                f.write(json.dumps(r) + "\n")
+        out = self.raw.write(f"{frm}_{to}.jsonl.gz", "".join(json.dumps(r) + "\n" for r in rows))
         print(out, len(rows), "events")

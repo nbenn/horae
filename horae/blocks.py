@@ -96,7 +96,7 @@ def resolve_overlaps(blocks, flags=None, locked=()):
 
     def prio(b):
         s, e = dt(b["start"]), dt(b["end"])
-        fixed = b.get("clickup_id") or block_day(b) in locked
+        fixed = b.get("entry_id") or block_day(b) in locked
         return (-(2 if fixed else 1 if b.get("kind") == "meeting" else 0), s, -(e - s))
 
     placed, out = [], []

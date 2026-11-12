@@ -11,6 +11,7 @@ dependencies = [
 
 [project.optional-dependencies]
 anthropic = ["anthropic"]
+postgres = ["psycopg[binary]>=3.1"]
 dev = ["pytest>=8", "ruff>=0.6"]
 docs = ["mkdocs-material>=9.5,<10"]
 

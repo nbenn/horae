@@ -13,10 +13,7 @@ Options:
   url  the server's API (default http://127.0.0.1:5600/api/0)
 """
 
-import glob
-import gzip
 import json
-import os
 import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta, UTC
@@ -59,16 +56,15 @@ class ActivityWatch(Source):
 
     def _snapshot(self, stream, start, end):
         seen, out = set(), []
-        for f in sorted(glob.glob(self.raw(f"{stream}-*.jsonl.gz"))):
-            for line in gzip.open(f, "rt"):
-                e = json.loads(line)
-                key = (e["start"], e["end"], e.get("status"), e.get("app"), e.get("title"))
-                if key in seen:
-                    continue
-                seen.add(key)
-                e.update(start=_ts(e["start"]), end=_ts(e["end"]))
-                if (end is None or e["start"] < end) and (start is None or e["end"] > start):
-                    out.append(e)
+        for _, line in self.raw.lines(f"{stream}-*.jsonl.gz"):
+            e = json.loads(line)
+            key = (e["start"], e["end"], e.get("status"), e.get("app"), e.get("title"))
+            if key in seen:
+                continue
+            seen.add(key)
+            e.update(start=_ts(e["start"]), end=_ts(e["end"]))
+            if (end is None or e["start"] < end) and (start is None or e["end"] > start):
+                out.append(e)
         return out
 
     def events(self, stream, start, end):
@@ -99,12 +95,9 @@ class ActivityWatch(Source):
         start = datetime.combine(date.fromisoformat(frm), datetime.min.time()).astimezone()
         end = datetime.combine(date.fromisoformat(to) + timedelta(days=1),
                                datetime.min.time()).astimezone()
-        os.makedirs(self.raw(), exist_ok=True)
         for stream in KINDS:
             evs = self._live(stream, start, end)
-            path = self.raw(f"{stream}-{frm}_{to}.jsonl.gz")
-            with gzip.open(path, "wt") as f:
-                for e in evs:
-                    f.write(json.dumps(dict(e, start=e["start"].astimezone(UTC).isoformat(),
-                                            end=e["end"].astimezone(UTC).isoformat())) + "\n")
+            path = self.raw.write(f"{stream}-{frm}_{to}.jsonl.gz", "".join(
+                json.dumps(dict(e, start=e["start"].astimezone(UTC).isoformat(),
+                                end=e["end"].astimezone(UTC).isoformat())) + "\n" for e in evs))
             print(f"{path}: {len(evs)} events")

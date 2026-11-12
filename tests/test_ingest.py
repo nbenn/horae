@@ -2,20 +2,18 @@
 
 import gzip
 import json
-import os
-import shutil
 from datetime import date
 from importlib.metadata import EntryPoint
 
 import pytest
 
-from horae import drafts, ingest, sources, timeline
+from horae import drafts, ingest, sources, storage, timeline
 from horae.__main__ import collect
 from horae.ai import assign as ai
 from horae.passes import suggest
 from horae.sources import Source
 
-from .conftest import DATA, MONDAY, at
+from .conftest import MONDAY, at
 
 
 class Listed(Source):
@@ -84,8 +82,7 @@ def test_schema_and_dump_round_trip():
 # --- writing a plugin ----------------------------------------------------------------
 
 def test_python_plugin_collect_validates_before_writing(tmp_path, monkeypatch):
-    monkeypatch.setattr(Listed, "store_dir", lambda self, *p: os.path.join(tmp_path, *p))
-    monkeypatch.setattr(sources, "cursor_path", lambda: os.path.join(tmp_path, "cursors.json"))
+    monkeypatch.setattr(storage, "_active", storage.make(type="json", path=str(tmp_path)))
     Listed("x", [rec(text="hi")]).collect("2026-03-01", "2026-03-31")
     assert [r.text for r in Listed("x").records()] == ["hi"]
     assert sources.cursors()["x"]["through"] == "2026-03-31"
@@ -124,17 +121,17 @@ def test_llm_option_is_checked():
 # --- an external command, end to end ----------------------------------------------------
 
 @pytest.fixture
-def collected(clean_drafts):
-    store = os.path.join(DATA, "records", "editor")
-    shutil.rmtree(store, ignore_errors=True)
+def collected(clean_drafts, store):
+    blobs = storage.Blobs("records/editor", store)
     collect("editor", "2026-03-02", "2026-03-08")
-    yield store
-    shutil.rmtree(store, ignore_errors=True)
-    os.remove(sources.cursor_path())
+    yield blobs
+    for n in blobs.names():
+        blobs.delete(n)
+    store.delete_doc("records", "cursors")
 
 
 def test_external_command_end_to_end(collected):
-    assert os.listdir(collected) == ["2026-03-02_2026-03-08.jsonl.gz"]
+    assert collected.names() == ["2026-03-02_2026-03-08.jsonl.gz"]
     ed = {s.name: s for s in sources.load()}["editor"]
     recs = ed.records()
     assert len(recs) == 14 and recs[0].data["range"] == "2026-03-02..2026-03-08"
