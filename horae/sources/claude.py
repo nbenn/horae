@@ -6,6 +6,10 @@ Transcripts live in ~/.claude/projects on the machines the agents run on.
 saved as data/raw/<name>/<workspace>-<date>.jsonl.gz; the workspace part maps
 to projects via their `workspaces` patterns.
 
+Records: `work`, type `prompt` (your prompts, with their text) or `agent`;
+subject repo (from the working directory), workspace, topic (the task
+directory). The AI step sees prompts by default (llm = "full").
+
 Options:
   root   directory holding the repositories on those machines; the first
          path component below it is taken as the repo name
@@ -23,9 +27,9 @@ from collections import Counter, defaultdict
 from datetime import date
 
 from ..blocks import parse_ts
+from ..ingest import Record, Subject
 from . import Source
 
-MAX_PROMPTS = 25
 EXTRACT = os.path.join(os.path.dirname(__file__), "claude_extract.py")
 
 
@@ -48,6 +52,9 @@ def task_dir(cwd):
 
 
 class ClaudeCode(Source):
+    default_llm = "full"
+    roles = {"work"}
+
     def repo_of(self, cwd):
         if not cwd:
             return None
@@ -60,7 +67,11 @@ class ClaudeCode(Source):
             return None
         return p.split("/")[0]
 
-    def evidence(self, projects):
+    def convert(self):
+        """One `work` record per user or agent turn: type `prompt` for your
+        prompts (with their text), `agent` for the rest. Snapshots overlap and
+        are deduplicated here; sessions started in the projects root borrow
+        the session's dominant repo."""
         seen, evs = set(), []
         for f in sorted(glob.glob(self.raw("*.jsonl.gz"))):
             ws = os.path.basename(f).split("-")[0]
@@ -72,40 +83,23 @@ class ClaudeCode(Source):
                 if key in seen:
                     continue
                 seen.add(key)
-                evs.append(dict(t=parse_ts(e["timestamp"]), cwd=e.get("cwd"),
-                                session=e.get("sessionId"), ws=ws, source=self.name,
-                                human=e["type"] == "user" and bool(e.get("text"))
-                                and not e.get("isSidechain"),
-                                text=e.get("text")))
-        # repo from cwd; sessions started in the projects root borrow the
-        # dominant repo of the session
-        for e in evs:
-            e["repo"] = self.repo_of(e["cwd"])
+                human = e["type"] == "user" and bool(e.get("text")) and not e.get("isSidechain")
+                evs.append(dict(e, ws=ws, human=human, repo=self.repo_of(e.get("cwd"))))
         by_session = defaultdict(Counter)
         for e in evs:
             if e["repo"]:
-                by_session[e["session"]][e["repo"]] += 1
+                by_session[e.get("sessionId")][e["repo"]] += 1
         for e in evs:
-            if not e["repo"] and by_session[e["session"]]:
-                e["repo"] = by_session[e["session"]].most_common(1)[0][0]
-            e["project"] = projects.repo(e["repo"]) or projects.workspace(e["ws"])
-        return evs
+            repo = e["repo"] or (by_session[e.get("sessionId")].most_common(1)[0][0]
+                                 if by_session[e.get("sessionId")] else None)
+            text = prompt_text(e.get("text")) if e["human"] else None
+            yield Record(id=f"claude:{e.get('sessionId')}:{e['timestamp']}:{e['type']}",
+                         start=parse_ts(e["timestamp"]), type="prompt" if text else "agent",
+                         role="work", text=text,
+                         subject=Subject(repo=repo, workspace=e["ws"], topic=task_dir(e.get("cwd"))),
+                         data=dict(session=e.get("sessionId"), cwd=e.get("cwd")))
 
-    def describe(self, events):
-        prompts, seen = [], set()
-        dirs = Counter()
-        for ev in events:
-            if ev.get("cwd"):
-                dirs[task_dir(ev["cwd"]) or ev["repo"]] += 1
-            txt = prompt_text(ev["text"]) if ev["human"] else None
-            if txt and txt not in seen:
-                seen.add(txt)
-                where = task_dir(ev["cwd"]) or ev["repo"] or "~/projects"
-                prompts.append(f"{ev['t']:%H:%M} [{where}] {txt}")
-        return dict(prompts=prompts[:MAX_PROMPTS], n_prompts=len(prompts),
-                    dirs=[d for d, _ in dirs.most_common(6) if d])
-
-    def collect(self, frm, to):
+    def fetch(self, frm, to):
         """Extract all transcripts of each host (the range is not needed:
         snapshots overlap and are deduplicated on reading)."""
         os.makedirs(self.raw(), exist_ok=True)

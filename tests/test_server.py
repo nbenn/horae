@@ -115,3 +115,22 @@ def test_submit_refuses_overlap_with_booked_entries(url):
         assert job["state"] == "error" and "overlap" in job["error"]
     finally:
         fake.booked = []
+
+
+def test_refresh_collects_in_the_background(url, monkeypatch):
+    from horae import collect
+    calls = []
+
+    def fake(name="all", frm=None, to=None, progress=lambda *a: None):
+        calls.append((name, frm, to))
+        progress("github", 0, 2)
+        return [dict(name="github", state="done", range=["2026-03-01", "2026-03-08"]),
+                dict(name="zoom", state="skipped", reason="nothing to collect")]
+
+    monkeypatch.setattr(collect, "run", fake)
+    _, job = call(url, "POST", "/api/refresh")
+    while job["state"] == "running":
+        time.sleep(0.05)
+        _, job = call(url, "GET", "/api/refresh")
+    assert job["state"] == "done" and [r["state"] for r in job["results"]] == ["done", "skipped"]
+    assert calls == [("all", None, None)]   # every source from its own cursor

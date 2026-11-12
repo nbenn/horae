@@ -41,8 +41,11 @@ def test_meeting_mapped_via_past_booking(week):
 def test_notes_cancel_meetings_and_zoom_adds_calls(week):
     wed = week["2026-03-04"]
     assert not wed.get("off")  # "worked offline" is not a day off
-    assert [b["title"] for b in wed["blocks"]] == ["Zoom call (2 participants)"]
+    # a call not in the calendar keeps its own title (and maps by it)
+    assert [b["title"] for b in wed["blocks"]] == ["Pairing (2 participants)"]
     assert wed["blocks"][0]["list_id"] is None
+    flag = "zoom call 'Pairing (2 participants)' 16:00-17:00 isn't in the calendar"
+    assert flag in wed["flags"]
     assert any("cancelled meeting 'Team weekly'" in f for f in wed["flags"])
     assert any("note: worked offline" in f for f in wed["flags"])
 

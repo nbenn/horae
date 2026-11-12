@@ -16,7 +16,7 @@ from datetime import date, datetime, timedelta, UTC
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from .. import backends, drafts, sources
+from .. import backends, drafts, sources, timeline
 from ..blocks import TZ, seconds
 from ..config import Projects, data_dir
 from ..drafts import LOCK
@@ -56,19 +56,15 @@ def existing_entries(monday):
 
 # --- desktop activity (stays local, never sent to an LLM) -------------------
 
-def presence_source():
-    return next((s for s in sources.load() if hasattr(s, "detail")), None)
-
-
 def desk(monday):
     """Per day: desk sessions (breaks up to 5 minutes joined) and the span the
     presence source covered."""
-    src = presence_source()
-    lo, _ = week_bounds(monday)
+    lo, hi = week_bounds(monday)
+    tl = timeline.build(lo, hi, roles={"presence"})
     out = []
     for i in range(7):
         s = lo + timedelta(days=i)
-        p = src.presence(s, s + timedelta(days=1), timedelta(minutes=5)) if src else None
+        p = tl.presence(s, s + timedelta(days=1), timedelta(minutes=5))
         out.append(dict(date=s.date().isoformat(),
                         covered=[t.isoformat() for t in p["covered"]] if p else None,
                         sessions=[[a.isoformat(), b.isoformat()] for a, b in p["sessions"]]
@@ -77,10 +73,8 @@ def desk(monday):
 
 
 def desk_detail(start, end):
-    src = presence_source()
-    if not src:
-        return dict(active_seconds=0, apps=[])
-    return src.detail(datetime.fromisoformat(start), datetime.fromisoformat(end))
+    start, end = datetime.fromisoformat(start), datetime.fromisoformat(end)
+    return timeline.build(start, end, roles={"presence", "context"}).detail(start, end)
 
 
 # --- passes -------------------------------------------------------------------
@@ -106,6 +100,35 @@ def tidy(monday):
         d = tidy_pass(drafts.read(monday))
         drafts.save(monday, d)
         return d
+
+
+# --- refreshing the data ---------------------------------------------------------
+
+REFRESH = dict(state="idle")
+
+
+def start_refresh():
+    """Collect all sources (each from where its last run ended) in a
+    background thread; the UI polls progress, then offers to regenerate."""
+    from .. import collect
+    global REFRESH
+    with LOCK:
+        if REFRESH["state"] == "running":
+            return REFRESH
+        REFRESH = job = dict(state="running", current=None, done=0, total=None)
+
+    def progress(name, done, total):
+        job.update(current=name, done=done, total=total)
+
+    def run():
+        try:
+            job["results"] = collect.run("all", progress=progress)
+            job["state"] = "done"
+        except Exception as e:
+            job.update(state="error", error=str(e))
+
+    threading.Thread(target=run, daemon=True).start()
+    return job
 
 
 # --- submission -----------------------------------------------------------------
@@ -239,6 +262,10 @@ class Handler(SimpleHTTPRequestHandler):
             return tidy(monday)
         if method == "GET" and p == "/api/resolve":
             return backends.load().resolve(q["kind"], q["ref"])
+        if method == "POST" and p == "/api/refresh":
+            return start_refresh()
+        if method == "GET" and p == "/api/refresh":
+            return REFRESH
         if method == "POST" and p == "/api/submit":
             return start_submit(monday)
         if method == "GET" and p == "/api/submit":

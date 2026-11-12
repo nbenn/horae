@@ -2,8 +2,9 @@
 week's draft.
 
 The suggestion pass fixes times and mostly projects. This step looks at what
-each source may tell about a block (see Source.describe: agent prompts, task
-directories, PR and issue titles, commit messages) and picks an existing task
+each source may tell about a block (timeline.describe, within each source's
+privacy level: e.g. agent prompts, task directories, PR and issue titles,
+commit messages) and picks an existing task
 of the block's list or proposes a new one, keeping work streams consistent
 across the week and with the weeks before. How you book time is described in
 config/ai-conventions.md (template: conventions.md here) and becomes part of
@@ -19,7 +20,7 @@ from datetime import date, datetime, timedelta
 
 from pydantic import BaseModel
 
-from .. import backends, sources, storage
+from .. import backends, storage, timeline
 from ..blocks import TZ, block_day, seconds as ms
 from ..config import Projects, path
 from ..passes.tidy import tidy
@@ -38,11 +39,15 @@ How the user books time:
   stream from there, use the same task (same id, or exactly the same name if it
   has no id yet) instead of inventing a new name for it.
 
-Evidence per block: the user's prompts to coding agents (with the repository
-or task directory they ran in; task directories like `rewrite-2-0` or
-`123-plugin-api` name the work item), and GitHub activity (PRs, issues,
-reviews, commits with their titles). Activity in a block can overlap several
-streams; pick the dominant one.
+Evidence per block, keyed by data source: `n` counts activity by type
+(e.g. `prompt` for the user's prompts to coding agents, `commit`,
+`pr_opened`, `pr_review` for GitHub activity), `repos`, `workspaces` and
+`topics` say where it happened (topics like `rewrite-2-0` or
+`123-plugin-api` are task directories and name the work item; `#12` is an
+issue or PR number), and `items`, where given, list individual activities as
+"HH:MM type [repo topic]: text" (prompts, PR and issue titles, commit
+messages). Activity in a block can overlap several streams; pick the
+dominant one.
 
 - `this_week_fixed` lists tasks other blocks of this week are already booked
   on (set by the user or earlier passes). Reuse them where the work matches.
@@ -82,15 +87,11 @@ class Result(BaseModel):
 
 # --- evidence --------------------------------------------------------------
 
-def evidence(block, events, srcs):
-    """What the sources may tell the model about the block: each source's
-    `describe` of its evidence within the block."""
+def evidence(block, events):
+    """What the model may see of the `work` records within the block, per
+    source (timeline.describe enforces each source's privacy level)."""
     s, e = ms(block["start"]), ms(block["end"])
-    inside = [ev for ev in events if s <= ev["t"].timestamp() < e]
-    out = {}
-    for src in srcs:
-        out.update(src.describe([ev for ev in inside if ev["source"] == src.name]))
-    return out
+    return timeline.describe([ev for ev in events if s <= ev.start.timestamp() < e])
 
 
 def candidates(list_ids, before, days=120):
@@ -166,10 +167,9 @@ def build_request(draft, scope="all"):
     monday = date.fromisoformat(draft["monday"])
     start = datetime.combine(monday, datetime.min.time(), TZ)
     projects = Projects()
-    srcs = sources.load()
     lo, hi = start, start + timedelta(days=7)
-    events = sorted((e for s in srcs for e in s.evidence(projects) if lo <= e["t"] < hi),
-                    key=lambda e: e["t"])
+    tl = timeline.build(lo, hi, roles={"work", "annotation"}, projects=projects)
+    events = tl.work()
     locked = set(draft.get("locked_days", []))
     blocks = [b for b in draft["blocks"] if needs_ai(b, scope, locked)]
     names = {p["list"]: p["name"] for p in projects.p.values()}
@@ -190,9 +190,10 @@ def build_request(draft, scope="all"):
                     list_id=b.get("list_id"), kind=b["kind"],
                     current_task=b.get("task"))
         if b["kind"] == "meeting":
-            item["title"] = b.get("title")
+            # withheld if its source may not show anything to the model
+            item["title"] = b.get("title") if b.get("llm") != "none" else "(private)"
         else:
-            item.update(evidence(b, events, srcs))
+            item.update(evidence(b, events))
         items.append(item)
     # tasks the rest of the week already uses, to stay consistent with them
     fixed = Counter()
@@ -203,8 +204,7 @@ def build_request(draft, scope="all"):
     week_tasks = [dict(list=lst, task_id=t, task=n, hours=round(h, 1))
                   for (lst, t, n), h in fixed.most_common()]
     notes = [f"{n['start']}{'..' + str(n['end']) if n['end'] != n['start'] else ''}: {n['text']}"
-             for n in (n for s in srcs for n in s.notes())
-             if lo.date() <= n["end"] and n["start"] < hi.date()]
+             for n in tl.notes() if n["llm"] != "none"]
     prev = previous_streams(monday, lists)
     for p in prev:
         p["list"] = names.get(p.pop("list_id"), "?")

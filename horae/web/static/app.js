@@ -843,6 +843,40 @@ $("regenerate").addEventListener("click", async () => {
   if (ok) serverPass("/api/regenerate", "rebuilding the week…", () => "week regenerated");
 });
 
+$("refresh").addEventListener("click", async () => {
+  let job;
+  await busy("Collecting new data…", async () => {
+    try {
+      job = await api("POST", "/api/refresh");
+      while (job.state === "running") {
+        if (job.total != null) $("busy-text").textContent =
+          `Collecting new data… ${job.current ? `(${job.current}, ` : "("}${job.done}/${job.total})`;
+        await new Promise((r) => setTimeout(r, 500));
+        job = await api("GET", "/api/refresh");
+      }
+      if (job.state === "error") throw new Error(job.error);
+    } catch (e) {
+      job = null;
+      status(`refresh failed: ${e.message}`);
+      toast(`Refresh failed: ${e.message}`, "error");
+    }
+  });
+  if (!job) return;
+  const done = job.results.filter((r) => r.state === "done").map((r) => r.name);
+  const failed = job.results.filter((r) => r.state === "error");
+  status(`collected ${done.join(", ") || "nothing"}`);
+  if (failed.length) toast(`Couldn't collect:\n${failed.map((r) => `${r.name}: ${r.error}`).join("\n")}`, "error");
+  const ok = await dialog({
+    title: "New data collected",
+    body: `Collected: ${done.join(", ") || "nothing"}.` +
+      (failed.length ? ` Failed: ${failed.map((r) => r.name).join(", ")}.` : "") +
+      "\n\nThe week only uses the new data once it is regenerated, which discards your edits on unlocked days.",
+    ok: "Regenerate now",
+    cancel: "Later",
+  });
+  if (ok) serverPass("/api/regenerate", "rebuilding the week…", () => "week regenerated");
+});
+
 $("tidy").addEventListener("click", () =>
   serverPass("/api/tidy", "tidying…", () => "Merged touching blocks on the same task, split blocks over 5h"));
 

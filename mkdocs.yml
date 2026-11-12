@@ -1,0 +1,42 @@
+# Documentation site, published to GitHub Pages by .github/workflows/docs.yml.
+# Local preview: pip install -e '.[docs]' && mkdocs serve
+site_name: horae
+site_description: Semi-automatic time sheets from activity data
+repo_url: https://github.com/nbenn/horae
+edit_uri: edit/main/docs/
+docs_dir: docs
+strict: true
+
+nav:
+  - Overview: index.md
+  - Ingest pipeline: ingest.md
+  - Writing a plugin: plugins.md
+
+theme:
+  name: material
+  features:
+    - content.code.copy
+    - navigation.sections
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle: {icon: material/brightness-7, name: Dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle: {icon: material/brightness-4, name: Light mode}
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+validation:
+  links:
+    anchors: warn

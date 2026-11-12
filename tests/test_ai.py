@@ -34,7 +34,10 @@ def test_request_carries_evidence_but_no_window_titles():
     items = {i["id"]: i for i in payload["blocks"]}
     assert {b["id"] for b in blocks} == set(items)
     tue = next(i for i in payload["blocks"] if i["when"].startswith("Tue") and i["kind"] == "work")
-    assert tue["n_prompts"] > 0 and tue["github"] == ["commit parser#7: Recover from errors"]
+    assert tue["claude"]["n"]["prompt"] > 0 and tue["claude"]["repos"] == ["parser"]
+    assert any(i.endswith("prompt [parser]: /review pr 7") for i in tue["claude"]["items"])
+    assert tue["github"]["items"] == ["10:40 commit [parser #7]: Recover from errors"]
+    assert tue["github"]["n"] == {"commit": 2}
     text = json.dumps(payload)
     assert "api.py" not in text and "Editor" not in text  # ActivityWatch stays local
     # blocks without a project make every list booked in the past year a candidate

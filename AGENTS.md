@@ -1,8 +1,9 @@
 # horae
 
-Semi-automatic time sheets: activity signals (agent transcripts, GitHub,
-calendar, call records, desktop activity, free-text notes) become suggested
-time blocks, which are reviewed in a week-view web app and submitted to a
+Semi-automatic time sheets: activity data (agent transcripts, GitHub,
+calendar, call records, desktop activity, free-text notes, plugins) is
+converted into one record format, harmonized into a timeline and turned into
+suggested time blocks, which are reviewed in a week-view web app and submitted to a
 billing backend (ClickUp so far) on sign-off.
 
 Personal setup notes, if present, are in `config/AGENTS.local.md`.
@@ -15,16 +16,23 @@ horae/
   secrets.py         secret providers (Secrets base class; Keychain, command, env)
   blocks.py          the half-hour grid and shared block rules (no overlaps)
   drafts.py          week drafts: create, repair, edit, lock; invariants
-  sources/           data sources (Source base class + registry)
+  ingest.py          the record: the one format sources convert their data into
+  sources/           source plugins (Source base class + registry, built-ins,
+                     command.py: the generic command/jsonl sources)
+  timeline.py        harmonize: records of all sources -> the timeline
+  collect.py         ingestion runs (CLI, the app's Refresh, cursors)
   backends/          billing backends (Backend base class; ClickUp)
   storage/           draft storage (Store base class; JSON files)
   passes/suggest.py  deterministic suggestion pass
   passes/tidy.py     merge/split pass
   ai/assign.py       AI task/project assignment; ai/providers.py: model backends
   web/               HTTP server and the FullCalendar front end (static/)
-  __main__.py        CLI: python -m horae serve|suggest|ai|collect
+  __main__.py        CLI: python -m horae serve|suggest|ai|collect|schema
+docs/ingest.md       the record format and the pipeline (roles, rules, privacy)
+docs/plugins.md      how to write a source plugin
+mkdocs.yml           docs site (GitHub Pages via .github/workflows/docs.yml)
 config/              personal config, git-ignored; *.example.* are templates
-data/                raw data, drafts, feedback; git-ignored
+data/                raw snapshots, records, drafts, feedback; git-ignored
 ```
 
 Run everything from the repository root with the venv:
@@ -49,13 +57,25 @@ and checks the built wheel; pushing a tag `vX.Y.Z` matching the version in
 
 Sources, the billing backend, storage and secrets are chosen in
 `config/horae.toml` by `type`: a built-in name (see `TYPES` in each package) or
-`"package.module:Class"` for an implementation elsewhere. The base classes
-document the interface:
+`"package.module:Class"` for an implementation elsewhere; sources can also be
+registered by name under the entry point group `horae.sources`. The base
+classes document the interface:
 
-- `Source` (`horae/sources/__init__.py`): any of `evidence` (what was worked
-  on), `describe` (what the AI may see of it, per block), `meetings`, `calls`,
-  `presence` (when the desktop was in use), `notes`, `collect`. Sources are
-  consulted in configuration order; raw snapshots go to `data/raw/<name>/`.
+- `Source` (`horae/sources/__init__.py`, `docs/plugins.md`): converts its
+  native data into records (`horae/ingest.py`, `docs/ingest.md`) via
+  `fetch(frm, to)` (collect; returns records to store in
+  `data/records/<name>/`, or saves native snapshots in `data/raw/<name>/`),
+  `convert()` (records from local data whenever read) or
+  `records(lo, hi, roles)` (live). `type = "command"` wraps a program in any
+  language printing records as JSON Lines; `type = "jsonl"` reads files
+  dropped into a folder. Everything after conversion happens once, in
+  `horae/timeline.py`: dedupe (by id, across sources in config order), project
+  mapping by subject keys, reconciliation (calls vs. meetings, cancellations,
+  days off, declines), privacy (`llm = "none" | "summary" | "full"` per source,
+  lowered per record; `data`, `presence` and `context` never reach an LLM).
+  The suggestion pass, the AI step and the web app only read the timeline.
+  Schema changes bump `SCHEMA_VERSION` and add a migration in
+  `ingest.MIGRATIONS`; stored records are migrated on read.
 - `Backend` (`horae/backends/__init__.py`): booking `history`, `existing`
   entries, `tasks`, `resolve` pasted ids, and on sign-off `create_task` /
   `create_entry`.
@@ -89,11 +109,15 @@ public.
   secondary.
 - Task granularity varies by project. New tasks may be created when work
   doesn't fit an existing one.
-- `config/projects.toml` maps repos, workspaces and calendar titles to billing
-  projects (lists). Entries with `confirmed = false` are inferred and need the
+- `config/projects.toml` maps record subjects (repos, workspaces, meeting and
+  call titles, attendee domains) to billing projects (lists). Entries with `confirmed = false` are inferred and need the
   user's confirmation.
 
 ## Sources
+
+All built-ins keep native snapshots in `data/raw/<name>/` (or read local
+files) and convert them into records when read; `docs/ingest.md` lists what
+each produces.
 
 - `claude`: Claude Code transcripts. `claude_extract.py` runs on the machines
   the agents run on (over ssh, `hosts` option) and writes a compact event
@@ -102,19 +126,24 @@ public.
   `gh` CLI (search + GraphQL; the events API only reaches back ~300 events).
 - `gcal`: Google Calendar from the secret iCal URL, recurring events expanded. Out-of-office all-day events override everything else on
   those days, including recurring meetings that still show as accepted.
+- `command` / `jsonl`: generic sources for plugins (`docs/plugins.md`).
 - `zoom`: usage CSV exports (Reports -> Usage) in `data/raw/zoom/`, only
   meetings you hosted. A call overlapping a calendar meeting by at least half
-  replaces its times; a call without one becomes a meeting with no project.
+  replaces its times; a call without one becomes a meeting of its own, mapped
+  by its topic like a calendar title.
 - `activitywatch`: desktop activity from a local ActivityWatch server. The AFK
-  stream feeds the suggestions; window titles are only shown locally in the
-  app's drill-down and must never be sent to an LLM (`describe` returns
-  nothing).
+  stream (`presence` records) feeds the suggestions; window titles (`context`
+  records) are only shown locally in the app's drill-down and must never be
+  sent to an LLM (the timeline never describes them; `llm` defaults to
+  "none").
 - `notes`: dated free-text notes (vacation, offline work, meetings not in the
   calendar, corrections) in `data/notes.md`. They take precedence over
   collected activity.
 
-Refresh with `python -m horae collect NAME|all FROM TO` (`backend` refreshes
-the booking history). Existing drafts only pick up new data when regenerated.
+Refresh with `python -m horae collect NAME|all [FROM [TO]]` (`backend`
+refreshes the booking history; without dates each runs from where its last
+run ended, `data/records/cursors.json`) or "Refresh data" in the app. Existing
+drafts only pick up new data when regenerated.
 
 ## Suggestions
 
@@ -156,8 +185,8 @@ booked in the past year) for blocks without one. In the app: "AI: fill gaps"
 only touches blocks missing a project or task, "AI: redo all" everything not
 set by hand; both end with a tidy pass (merge touching same-task blocks up to
 5h, split longer ones), which also has its own "Tidy" button. From the shell:
-`python -m horae ai MONDAY [--dump]`. Evidence per block is what each source's
-`describe` returns. Candidates: tasks booked in the last 120 days. Coherence
+`python -m horae ai MONDAY [--dump]`. Evidence per block is what
+`timeline.describe` allows of each source's `work` records. Candidates: tasks booked in the last 120 days. Coherence
 window: tasks booked or drafted in the 2 weeks before are passed along so
 streams keep their names across weeks, so weeks should be done in order.
 Blocks the user edited (`task_source = "user"`), submitted blocks and meetings

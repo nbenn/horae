@@ -45,17 +45,22 @@ class Projects:
     """Billing projects and the patterns mapping activity to them.
 
     Each project has a `name`, the billing backend's `list` id and pattern
-    lists (shell-style globs, case-insensitive) per signal: `repos`,
-    `workspaces`, `calendar`; optionally a `task_hint` for meetings."""
+    lists (shell-style globs, case-insensitive) per subject key of a record:
+    `repos`, `workspaces`, `titles` (meeting and call titles; `calendar` is
+    the older name) and `domains` (of meeting attendees); optionally a
+    `task_hint` for meetings."""
 
     def __init__(self, file=None):
         with open(file or path("projects.toml"), "rb") as f:
             self.p = tomllib.load(f)["projects"]
 
     def _match(self, key, value):
+        if not value:
+            return None
         value = value.lower()
         for pid, p in self.p.items():
-            for pat in p.get(key, []):
+            pats = p.get(key, []) + (p.get("calendar", []) if key == "titles" else [])
+            for pat in pats:
                 pat = pat.lower()
                 if fnmatch(value, pat):
                     return pid
@@ -72,8 +77,13 @@ class Projects:
     def workspace(self, ws):
         return self._match("workspaces", ws)
 
-    def calendar(self, title):
-        return self._match("calendar", title)
+    def title(self, title):
+        return self._match("titles", title)
+
+    calendar = title
+
+    def domains(self, domains):
+        return next((p for p in (self._match("domains", d) for d in domains or []) if p), None)
 
     def list_id(self, pid):
         return self.p[pid]["list"] if pid in self.p else None

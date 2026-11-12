@@ -7,7 +7,10 @@ suggested time blocks, lets you review and adjust them in a week view, and
 submits the result to your billing backend when you sign off.
 
 - **Sources**: Claude Code transcripts, GitHub activity, Google Calendar, Zoom
-  usage exports, ActivityWatch (desktop activity), free-text notes.
+  usage exports, ActivityWatch (desktop activity), free-text notes. Each
+  converts its data into one record format, so new data streams are plugins
+  in any language (`docs/ingest.md`, `docs/plugins.md`); deduplication,
+  project mapping and what the AI may see are handled once, for all of them.
 - **Suggestions**: a deterministic pass (when you worked, for which project),
   then an optional AI step that picks tasks and keeps work streams coherent
   across weeks. Desktop window titles never leave your machine.
@@ -37,7 +40,8 @@ a CLI (`pass`, `secret-tool`, `op`, ...) or environment variables.
 ## Use
 
 ```sh
-.venv/bin/python -m horae collect all 2026-10-01 2026-10-31   # refresh raw data
+.venv/bin/python -m horae collect all                         # refresh data since the last run
+.venv/bin/python -m horae collect all 2026-10-01 2026-10-31   # or for a range
 .venv/bin/python -m horae collect backend 2025-10-01 2026-10-31  # booking history
 .venv/bin/python -m horae serve                               # http://127.0.0.1:8790
 ```
@@ -51,6 +55,13 @@ Personal configuration (`config/*` except the templates) and all data
 .venv/bin/pip install -e '.[dev]'
 .venv/bin/ruff check .
 .venv/bin/python -m pytest
+```
+
+Docs (`docs/`, published to GitHub Pages from `main`):
+
+```sh
+.venv/bin/pip install -e '.[docs]'
+.venv/bin/mkdocs serve
 ```
 
 Releases: bump `version` in `pyproject.toml`, then push a matching tag

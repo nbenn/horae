@@ -2,6 +2,9 @@
 (Reports -> Usage -> Export as CSV, saved to data/raw/<name>/). Only covers
 meetings you hosted. Times in the export are in your profile's timezone.
 
+Records: `attended`, type `call`, subject title (the topic), attrs
+participants; one per start time across overlapping exports.
+
 Options:
   min_minutes  calls shorter than this are skipped (default 5); so are
                calls alone
@@ -12,13 +15,15 @@ import glob
 from datetime import datetime, timedelta
 
 from ..blocks import TZ
+from ..ingest import Record, Subject
 from . import Source
 
 
 class ZoomExport(Source):
-    def calls(self):
+    roles = {"attended"}
+
+    def convert(self):
         min_minutes = self.opts.get("min_minutes", 5)
-        seen, out = set(), []
         for f in sorted(glob.glob(self.raw("*.csv"))):
             with open(f, newline="", encoding="utf-8-sig") as fh:
                 for r in csv.DictReader(fh):
@@ -28,8 +33,9 @@ class ZoomExport(Source):
                         n = int(r["Participants"])
                     except (KeyError, ValueError):
                         continue
-                    if n < 2 or e - s < timedelta(minutes=min_minutes) or s in seen:
+                    if n < 2 or e - s < timedelta(minutes=min_minutes):
                         continue
-                    seen.add(s)
-                    out.append(dict(start=s, end=e, topic=r.get("Topic", ""), participants=n))
-        return out
+                    # one call per start time, whatever the export says of it
+                    yield Record(id=f"zoom:{s.isoformat()}", start=s, end=e, type="call",
+                                 role="attended", subject=Subject(title=r.get("Topic") or None),
+                                 attrs=dict(participants=n))

@@ -5,15 +5,21 @@ Notes are list items below a "## Notes" heading:
   - 2026-10-12..2026-10-16: vacation
   - 2026-10-28 14:00: Jour fixe cancelled
 
+Records: `annotation`, type `note`, text; whole days (`day`/`until`) or, with
+a time, a point in time (an interval with an end time). Whether a note means
+a day off or a cancellation is decided when the timeline is built.
+
 Options:
   path  the notes file (default data/notes.md)
 """
 
 import os
 import re
-from datetime import date
+from datetime import date, datetime, time
 
+from ..blocks import TZ
 from ..config import data_dir
+from ..ingest import Record
 from . import Source
 
 RX = re.compile(r"^- (\d{4}-\d{2}-\d{2})(?:\.\.(\d{4}-\d{2}-\d{2}))?"
@@ -21,13 +27,15 @@ RX = re.compile(r"^- (\d{4}-\d{2}-\d{2})(?:\.\.(\d{4}-\d{2}-\d{2}))?"
 
 
 class Notes(Source):
+    roles = {"annotation"}
+
     def path(self):
         return self.opts.get("path") or data_dir("notes.md")
 
-    def notes(self):
+    def convert(self):
         if not os.path.exists(self.path()):
-            return []
-        notes, in_notes = [], False
+            return
+        in_notes = False
         for line in open(self.path()):
             if line.startswith("## Notes"):
                 in_notes = True
@@ -35,5 +43,9 @@ class Notes(Source):
             if m:
                 a = date.fromisoformat(m.group(1))
                 b = date.fromisoformat(m.group(2)) if m.group(2) else a
-                notes.append(dict(start=a, end=b, time=m.group(3), text=m.group(5)))
-        return notes
+                if m.group(3):
+                    at = lambda hm, a=a: datetime.combine(a, time.fromisoformat(hm.zfill(5)), TZ)
+                    when = dict(start=at(m.group(3)), end=at(m.group(4)) if m.group(4) else None)
+                else:
+                    when = dict(day=a, until=b)
+                yield Record(type="note", role="annotation", text=m.group(5), **when)

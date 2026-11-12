@@ -5,3 +5,4 @@ __pycache__/
 # personal configuration; only the templates are tracked
 config/*
 !config/*.example.*
+site/
