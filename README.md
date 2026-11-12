@@ -57,5 +57,12 @@ Personal configuration (`config/*` except the templates) and all data
 .venv/bin/python -m pytest
 ```
 
+Docs (`docs/`, published to GitHub Pages from `main`):
+
+```sh
+.venv/bin/pip install -e '.[docs]'
+.venv/bin/mkdocs serve
+```
+
 Releases: bump `version` in `pyproject.toml`, then push a matching tag
 (`git tag v0.2.0 && git push origin v0.2.0`).

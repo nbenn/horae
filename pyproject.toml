@@ -12,6 +12,7 @@ dependencies = [
 [project.optional-dependencies]
 anthropic = ["anthropic"]
 dev = ["pytest>=8", "ruff>=0.6"]
+docs = ["mkdocs-material>=9.5,<10"]
 
 [project.scripts]
 horae = "horae.__main__:cli"

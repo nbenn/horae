@@ -30,6 +30,7 @@ horae/
   __main__.py        CLI: python -m horae serve|suggest|ai|collect|schema
 docs/ingest.md       the record format and the pipeline (roles, rules, privacy)
 docs/plugins.md      how to write a source plugin
+mkdocs.yml           docs site (GitHub Pages via .github/workflows/docs.yml)
 config/              personal config, git-ignored; *.example.* are templates
 data/                raw snapshots, records, drafts, feedback; git-ignored
 ```
