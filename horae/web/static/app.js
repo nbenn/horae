@@ -64,7 +64,7 @@ function block(id) {
 const dayOf = (b) => isoDate(new Date(b.start));
 const isLocked = (iso) => (state.draft?.locked_days || []).includes(iso);
 // blocks nobody may change: submitted ones and those on locked days
-const frozen = (b) => !!b.clickup_id || isLocked(dayOf(b));
+const frozen = (b) => !!b.entry_id || isLocked(dayOf(b));
 
 async function api(method, path, body) {
   const res = await fetch(path, {
@@ -154,11 +154,21 @@ function changed() {
   saveTimer = setTimeout(save, 500);
 }
 
-async function save() {
+// saves run one after the other, each based on the revision the last one
+// stored: the server refuses a save if the week changed elsewhere meanwhile
+let saving = Promise.resolve();
+
+function save() {
+  saving = saving.then(saveNow);
+  return saving;
+}
+
+async function saveNow() {
   try {
     const monday = state.monday;
-    const d = await api("PUT", `/api/week?monday=${monday}`, { blocks: state.draft.blocks });
-    if (monday === state.monday) state.draft.updated = d.updated;
+    const d = await api("PUT", `/api/week?monday=${monday}`,
+                        { blocks: state.draft.blocks, rev: state.draft.rev });
+    if (monday === state.monday) Object.assign(state.draft, { updated: d.updated, rev: d.rev });
     status("saved");
   } catch (e) {
     // the server refused the change: go back to what is stored
@@ -239,7 +249,7 @@ const calendar = new FullCalendar.Calendar($("calendar"), {
       task_source: null,
       repos: [],
       why: "added by hand",
-      clickup_id: null,
+      entry_id: null,
     };
     state.draft.blocks.push(b);
     state.selected = b.id;
@@ -288,7 +298,7 @@ function moved(ev) {
 
 function events() {
   const out = [];
-  const submitted = new Set(state.draft.blocks.map((b) => b.clickup_id).filter(Boolean));
+  const submitted = new Set(state.draft.blocks.map((b) => b.entry_id).filter(Boolean));
   for (const d of state.draft.days) {
     if (d.off) out.push({ start: d.date, allDay: true, title: d.off, display: "background", color: "#fca5a5" });
     for (const [s, e] of d.activity || []) {
@@ -308,7 +318,7 @@ function events() {
     const classes = ["block"];
     if (b.id === state.selected) classes.push("selected");
     if (!b.list_id || !(b.task_id || b.task)) classes.push("unassigned");
-    if (b.clickup_id) classes.push("submitted");
+    if (b.entry_id) classes.push("submitted");
     if (isLocked(dayOf(b))) classes.push("locked");
     out.push({
       id: b.id, start: b.start, end: b.end, editable: !frozen(b),
@@ -356,7 +366,7 @@ function liveFlags() {
   const flags = [];
   const day = (t) => new Date(t).toLocaleDateString([], { weekday: "short" });
   const at = (b) => `${day(b.start)} ${hhmm(new Date(b.start))}`;
-  const clashes = overlapping().filter((b) => !b.clickup_id);
+  const clashes = overlapping().filter((b) => !b.entry_id);
   if (clashes.length) flags.push(`${clashes.length} block(s) overlap another entry: ${clashes.map(at).join(", ")}`);
   const unassigned = state.draft.blocks.filter((b) => !b.list_id || !(b.task_id || b.task));
   if (unassigned.length) {
@@ -456,7 +466,7 @@ async function renderEditor() {
   if (!b) return;
   const s = new Date(b.start), e = new Date(b.end);
   $("ed-time").textContent = `${s.toLocaleDateString([], { weekday: "long", day: "2-digit", month: "2-digit" })}${
-    b.clickup_id ? " · submitted" : isLocked(dayOf(b)) ? " · day locked 🔒" : ""}`;
+    b.entry_id ? " · submitted" : isLocked(dayOf(b)) ? " · day locked 🔒" : ""}`;
   for (const [id, d] of [["ed-start", s], ["ed-end", e]]) {
     const el = $(id);
     if (document.activeElement !== el) { el.value = hhmm(d, id === "ed-end" && d.getDate() !== s.getDate()); el.classList.remove("invalid"); }
@@ -572,7 +582,7 @@ function parseTime(text) {
 // every other entry of the week as [start, end, label]: draft blocks and
 // entries already in ClickUp
 function obstacles(exceptId) {
-  const submitted = new Set(state.draft.blocks.map((b) => b.clickup_id).filter(Boolean));
+  const submitted = new Set(state.draft.blocks.map((b) => b.entry_id).filter(Boolean));
   return [
     ...state.draft.blocks.filter((b) => b.id !== exceptId)
       .map((b) => [new Date(b.start), new Date(b.end), b.task || b.title || "another block"]),
@@ -738,7 +748,7 @@ $("ed-duplicate").addEventListener("click", () => {
     const S = new Date(s), E = new Date(s + len);
     if (taken.some(([os, oe]) => os < E && oe > S)) continue;
     const copy = { ...b, id: Math.random().toString(16).slice(2, 14), start: S.toISOString(),
-      end: E.toISOString(), clickup_id: null, task_source: "user" };
+      end: E.toISOString(), entry_id: null, task_source: "user" };
     state.draft.blocks.push(copy);
     state.selected = copy.id;
     changed();
@@ -891,12 +901,12 @@ for (const [id, scope] of [["ai-gaps", "gaps"], ["ai-all", "all"]]) {
 }
 
 $("submit").addEventListener("click", async () => {
-  const todo = state.draft.blocks.filter((b) => !b.clickup_id);
+  const todo = state.draft.blocks.filter((b) => !b.entry_id);
   const stop = (body) => dialog({ title: "Can't submit yet", body, cancel: null });
   if (!todo.length) return stop("Everything in this week is already in ClickUp.");
   const bad = todo.filter((b) => !b.list_id || !(b.task_id || b.task));
   if (bad.length) return stop(`${bad.length} block(s) still need a project and task.`);
-  const clashes = overlapping().filter((b) => !b.clickup_id);
+  const clashes = overlapping().filter((b) => !b.entry_id);
   if (clashes.length) return stop(`${clashes.length} block(s) overlap another entry. Fix them (or press Tidy) first.`);
   const byProject = new Map();
   for (const b of todo) byProject.set(b.list_id, (byProject.get(b.list_id) || 0) + hours(b));

@@ -15,22 +15,13 @@ Common options:
        or "full" (default: the class's `default_llm`)
 """
 
-import glob
-import gzip
 import importlib
-import json
-import os
 from datetime import UTC, date, datetime, timedelta
+from functools import cached_property
 from importlib.metadata import entry_points
 
 from .. import ingest
-from ..config import data_dir, settings
-
-
-def _open(path):
-    if path.endswith(".gz"):
-        return gzip.open(path, "rt", encoding="utf-8")
-    return open(path, encoding="utf-8")
+from ..config import settings
 
 
 class Source:
@@ -38,11 +29,11 @@ class Source:
 
       fetch(frm, to)  collect data for a date range (ISO dates; CLI: python -m
                       horae collect NAME FROM TO). Either return records,
-                      which horae validates and stores in
-                      data/records/<name>/, or save native snapshots under
-                      self.raw() yourself and return None.
+                      which horae validates and stores (blobs
+                      "records/<name>"), or save native snapshots with
+                      self.raw.write() yourself and return None.
       convert()       records derived from local data (the native snapshots
-                      in self.raw(), a file you keep) whenever they are read.
+                      in self.raw, a file you keep) whenever they are read.
       records(lo, hi, roles)
                       all records, for sources that read a live API: may
                       restrict to those overlapping [lo, hi) and to `roles`
@@ -72,37 +63,36 @@ class Source:
 
     # --- storage --------------------------------------------------------------
 
-    def raw(self, *parts):
-        """Folder for this source's native snapshots."""
-        return data_dir("raw", self.name, *parts)
+    @cached_property
+    def raw(self):
+        """This source's native snapshots (horae.storage.Blobs): names(),
+        text(), lines(), write()."""
+        from ..storage import Blobs
+        return Blobs(f"raw/{self.name}")
 
-    def store_dir(self, *parts):
-        """Folder for this source's collected records."""
-        return data_dir("records", self.name, *parts)
+    @cached_property
+    def collected(self):
+        """This source's collected records, one blob per run."""
+        from ..storage import Blobs
+        return Blobs(f"records/{self.name}")
 
-    def files(self):
-        """Stored record files, oldest first (newer ones override records with
-        the same id)."""
-        d = self.store_dir()
-        fs = glob.glob(os.path.join(d, "*.jsonl")) + glob.glob(os.path.join(d, "*.jsonl.gz"))
-        return sorted(fs, key=lambda f: (os.path.getmtime(f), f))
+    def record_files(self):
+        """(name, text) of the stored record files, oldest first (newer ones
+        override records with the same id)."""
+        c = self.collected
+        names = [n for n in c.names() if n.endswith((".jsonl", ".jsonl.gz"))]
+        return [(f"{c.ns}/{n}", c.text(n)) for n in names]
 
     def stored(self):
         out = []
-        for f in self.files():
-            with _open(f) as fh:
-                out += ingest.parse_lines(fh, where=f)
+        for where, text in self.record_files():
+            out += ingest.parse_lines(text.splitlines(), where=where)
         return out
 
     def store(self, recs, frm, to):
         recs = [ingest.parse(r) for r in recs]  # all valid before anything is written
-        os.makedirs(self.store_dir(), exist_ok=True)
-        out = self.store_dir(f"{frm}_{to}.jsonl.gz")
-        tmp = out + ".tmp"
-        with gzip.open(tmp, "wt", encoding="utf-8") as f:
-            for r in recs:
-                f.write(ingest.dump(r) + "\n")
-        os.replace(tmp, out)
+        out = self.collected.write(f"{frm}_{to}.jsonl.gz",
+                                   "".join(ingest.dump(r) + "\n" for r in recs))
         return out, len(recs)
 
     def collect(self, frm, to):
@@ -115,16 +105,9 @@ class Source:
 
 # --- cursors: how far each source has been collected ------------------------------
 
-def cursor_path():
-    return data_dir("records", "cursors.json")
-
-
 def cursors():
-    try:
-        with open(cursor_path()) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
+    from .. import storage
+    return storage.load().get_doc("records", "cursors")[0] or {}
 
 
 def save_cursor(name, to):
@@ -132,11 +115,8 @@ def save_cursor(name, to):
     prev = c.get(name, {}).get("through")
     c[name] = dict(through=max(to, prev) if prev else to,
                    at=datetime.now(UTC).isoformat(timespec="seconds"))
-    os.makedirs(os.path.dirname(cursor_path()), exist_ok=True)
-    tmp = cursor_path() + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(c, f, indent=1)
-    os.replace(tmp, cursor_path())
+    from .. import storage
+    storage.load().put_doc("records", "cursors", c)
 
 
 def since(name, overlap_days=2, default_days=30):
@@ -170,19 +150,25 @@ def plugins():
     return {ep.name: ep for ep in entry_points(group=ENTRY_POINTS)}
 
 
-def resolve(typ):
-    """The class for a source type: built-in, registered plugin or module path."""
-    if typ in TYPES:
-        typ = TYPES[typ]
+def lookup(typ, types, group, what):
+    """The class for a type name: built-in (`types`), registered under the
+    entry point `group`, or "package.module:Class"."""
+    if typ in types:
+        typ = types[typ]
     elif ":" not in typ:
-        eps = plugins()
+        eps = {ep.name: ep for ep in entry_points(group=group)}
         if typ not in eps:
-            known = sorted(set(TYPES) | set(eps))
-            raise ValueError(f"unknown source type '{typ}' (known: {', '.join(known)}; "
+            known = sorted(set(types) | set(eps))
+            raise ValueError(f"unknown {what} type '{typ}' (known: {', '.join(known)}; "
                              f"or use \"package.module:Class\")")
         return eps[typ].load()
     mod, cls = typ.split(":")
     return getattr(importlib.import_module(mod), cls)
+
+
+def resolve(typ):
+    """The class for a source type: built-in, registered plugin or module path."""
+    return lookup(typ, TYPES, ENTRY_POINTS, "source")
 
 
 def instantiate(spec, *args, **kw):

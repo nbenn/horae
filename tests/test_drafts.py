@@ -28,13 +28,13 @@ def test_overlapping_edits_are_refused():
 
 def test_frozen_blocks_ignore_changes():
     d = drafts.load(MON)
-    d["blocks"][0]["clickup_id"] = "sent"
+    d["blocks"][0]["entry_id"] = "sent"
     drafts.save(MON, d)
     moved = [dict(b, task="renamed") for b in d["blocks"]]
     out = drafts.update_blocks(MON, moved)
-    sent = next(b for b in out["blocks"] if b.get("clickup_id"))
+    sent = next(b for b in out["blocks"] if b.get("entry_id"))
     assert sent["task"] != "renamed"
-    assert all(b["task"] == "renamed" for b in out["blocks"] if not b.get("clickup_id"))
+    assert all(b["task"] == "renamed" for b in out["blocks"] if not b.get("entry_id"))
 
 
 def test_locked_day_survives_regenerate_and_edits():

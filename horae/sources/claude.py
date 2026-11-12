@@ -16,8 +16,6 @@ Options:
   hosts  {workspace = "ssh host"} to collect from
 """
 
-import glob
-import gzip
 import json
 import os
 import re
@@ -73,18 +71,17 @@ class ClaudeCode(Source):
         are deduplicated here; sessions started in the projects root borrow
         the session's dominant repo."""
         seen, evs = set(), []
-        for f in sorted(glob.glob(self.raw("*.jsonl.gz"))):
-            ws = os.path.basename(f).split("-")[0]
-            for line in gzip.open(f, "rt"):
-                e = json.loads(line)
-                if not e.get("timestamp") or e["type"] not in ("user", "assistant"):
-                    continue
-                key = (e.get("sessionId"), e["timestamp"], e["type"])
-                if key in seen:
-                    continue
-                seen.add(key)
-                human = e["type"] == "user" and bool(e.get("text")) and not e.get("isSidechain")
-                evs.append(dict(e, ws=ws, human=human, repo=self.repo_of(e.get("cwd"))))
+        for f, line in self.raw.lines("*.jsonl.gz"):
+            ws = f.split("-")[0]
+            e = json.loads(line)
+            if not e.get("timestamp") or e["type"] not in ("user", "assistant"):
+                continue
+            key = (e.get("sessionId"), e["timestamp"], e["type"])
+            if key in seen:
+                continue
+            seen.add(key)
+            human = e["type"] == "user" and bool(e.get("text")) and not e.get("isSidechain")
+            evs.append(dict(e, ws=ws, human=human, repo=self.repo_of(e.get("cwd"))))
         by_session = defaultdict(Counter)
         for e in evs:
             if e["repo"]:
@@ -102,13 +99,11 @@ class ClaudeCode(Source):
     def fetch(self, frm, to):
         """Extract all transcripts of each host (the range is not needed:
         snapshots overlap and are deduplicated on reading)."""
-        os.makedirs(self.raw(), exist_ok=True)
         for ws, host in self.opts.get("hosts", {}).items():
             remote = f"/tmp/horae-claude-{ws}.jsonl.gz"
             with open(EXTRACT) as f:
                 subprocess.run(["ssh", host, "python3", "-", remote], stdin=f, check=True)
-            out = self.raw(f"{ws}-{date.today()}.jsonl.gz")
             with tempfile.TemporaryDirectory() as tmp:
                 subprocess.run(["scp", "-q", f"{host}:{remote}", f"{tmp}/x"], check=True)
-                os.replace(f"{tmp}/x", out)
-            print(out)
+                with open(f"{tmp}/x", "rb") as f:
+                    print(self.raw.write(f"{ws}-{date.today()}.jsonl.gz", f.read()))

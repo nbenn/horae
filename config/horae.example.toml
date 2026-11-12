@@ -10,6 +10,8 @@ team = "1234567"            # workspace id
 user = "12345678"           # your user id
 token_secret = "clickup-api-token"
 
+# Where drafts, snapshots and records are kept (docs/storage.md): "json"
+# (files under data/) or "sqlite" (one file, path = "data/horae.sqlite").
 [storage]
 type = "json"
 

@@ -19,7 +19,7 @@ def tidy(draft, cap=MAX_BLOCK_H):
         return (b.get("list_id"), b.get("task_id") or (b.get("task") or "").lower())
 
     def fixed(b):
-        return b.get("clickup_id") or block_day(b) in locked
+        return b.get("entry_id") or block_day(b) in locked
 
     out = []
     for b in sorted(draft["blocks"], key=lambda b: ms(b["start"])):
