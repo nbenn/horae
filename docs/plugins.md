@@ -130,6 +130,76 @@ editor = "mypackage.editor:Editor"
 
 After `pip install`, `type = "editor"` works.
 
+## Files from locations
+
+A source that reads files (exports, logs, transcripts) shouldn't care where
+they are. `horae.locations.Location` hides that: a plain path is the default
+and needs nothing extra; other places are URLs, read through
+[fsspec](https://filesystem-spec.readthedocs.io/) with the protocol's
+dependencies as optional extras.
+
+| location | extra |
+|---|---|
+| `~/exports`, `/mnt/exports` (a folder, or a volume mounted read-only into a container), `file:///…` | none |
+| `sftp://host/~/exports`: `host` may be an alias from `~/.ssh/config` (HostName, User, Port, IdentityFile, ProxyCommand); keys from the ssh agent or `~/.ssh`; unknown host keys are refused unless `StrictHostKeyChecking` is off for the host | `pip install 'horae[sftp]'` |
+| `s3://bucket/prefix`: credentials as usual for AWS, or from secrets | `pip install 'horae[s3]'` |
+| `https://host/dir/` (a directory index) | `pip install 'horae[http]'` |
+| `ftp://…`, `memory://…`, anything else fsspec knows | `pip install 'horae[remote]'` |
+
+In `horae.toml` a location is that string, or a table with fsspec `options`
+and `secrets` (option name = name of a secret, read from the configured
+[secrets provider](https://github.com/nbenn/horae/blob/main/horae/secrets.py)).
+Credentials never go into the URL; one with a password is refused.
+
+```toml
+[sources.exports]
+type = "mypackage.exports:Exports"
+location = "~/exports"            # one location, under the key "" (or `key`)
+
+# or several, by key:
+[sources.exports.locations]
+laptop = "~/exports"
+server = "sftp://backup/~/exports"
+bucket = { url = "s3://acme-exports/horae", options = { endpoint_url = "https://s3.example" },
+           secrets = { key = "s3-key-id", secret = "s3-secret-key" } }
+```
+
+In the source, `self.locations(default=...)` returns `{key: Location}` from
+those options. `self.changes(key, location, pattern)` lists the files
+matching `pattern` (a glob on the path relative to the location; `*` also
+matches `/`) that are new or changed since the last run, by size and
+modification time or ETag. Read each with `location.open(rel)` (a binary file
+object), store what you made of them, then call `commit()`: the listing is
+saved (document `locations/<source>` in the store) and the next run skips
+those files. Without `commit()`, for example after an error, they are handed
+out again.
+
+```python
+import io
+
+from horae.sources import Source
+
+
+class Exports(Source):
+    roles = {"work"}
+
+    def fetch(self, frm, to):
+        for key, loc in self.locations(default="~/exports").items():
+            todo = self.changes(key, loc, "*.csv")
+            for rel in todo:
+                with loc.open(rel) as f:
+                    self.raw.write(f"{key}-{rel.replace('/', '_')}", f.read())
+            todo.commit()
+
+    def convert(self):
+        for name, line in self.raw.lines("*.csv"):
+            ...
+```
+
+The built-in `claude` source works this way: transcripts in the
+`~/.claude/projects` layout, from `locations` keyed by workspace (default the
+local `~/.claude/projects`), reduced to a compact event stream while fetching.
+
 ## Checking a plugin
 
 ```sh

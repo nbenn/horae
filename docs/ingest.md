@@ -185,7 +185,7 @@ never are (whatever the level), and the decision is made in one place
 
 | source | native input | records |
 |--------|--------------|---------|
-| `claude` | Claude Code transcripts (JSONL, per session), extracted over ssh | `work`, type `prompt` (your prompts, with `text`) or `agent` (the agent's turns, no text); subject `repo` from the working directory (sessions started at the projects root borrow the session's main repo), `workspace`, `topic` = task directory |
+| `claude` | Claude Code transcripts (JSONL, per session), read from local folders, sftp, S3, … ([locations](plugins.md#files-from-locations)) and reduced to a compact event stream while fetching | `work`, type `prompt` (your prompts, with `text`) or `agent` (the agent's turns, no text); subject `repo` from the working directory (sessions started at the projects root borrow the session's main repo), `workspace`, `topic` = task directory |
 | `github` | GraphQL search results via `gh` | `work`, type `commit`, `pr_opened`, `pr_review`, …; subject `repo`, `topic` = `#<n>`; `text` = title; ids in `commit:` / `issue:` |
 | `gcal` | iCal feed, recurring events expanded | `scheduled`, type `event`; subject `title`, `domains` (attendees); attrs from the invitation; id `event:<UID>:<recurrence>` (snapshots collected before UIDs were kept: `gcal:<start>:<title>`); counts and conferencing in `data` |
 | `zoom` | usage CSV export | `attended`, type `call`; subject `title` = topic; attrs `participants`. A call not in the calendar becomes a meeting titled "topic (n participants)" |
@@ -244,7 +244,9 @@ collectors reach out to APIs and other machines.
 
 - **Cursors**: every successful collection records how far a source (or the
   backend's booking history) has been collected, in
-  `data/records/cursors.json`.
+  `data/records/cursors.json`. Sources reading files from locations also keep
+  the listing of what they read (`data/locations/<source>.json`), so a run
+  only fetches new and changed files.
 - **CLI**: `python -m horae collect NAME|all [FROM [TO]]`. Without dates each
   target runs from its cursor minus two days (dedupe makes the overlap safe;
   30 days back the first time) to today. With `all`, a failing source doesn't

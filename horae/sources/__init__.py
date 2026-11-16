@@ -102,6 +102,53 @@ class Source:
             print(out, n, "records")
         save_cursor(self.name, to)
 
+    # --- files from locations (horae/locations.py) -------------------------------
+
+    def locations(self, default=None):
+        """{key: Location} from the options: `locations` (a table of key =
+        location) and/or `location` (one, under the key of the `key` option,
+        default ""); `default` (a spec) if neither is set."""
+        from ..locations import Location
+        specs = dict(self.opts.get("locations", {}))
+        if "location" in self.opts:
+            specs[self.opts.get("key", "")] = self.opts["location"]
+        if not specs and default:
+            specs[self.opts.get("key", "")] = default
+        return {k: Location(v) for k, v in specs.items()}
+
+    def changes(self, key, location, pattern="*"):
+        """The files of `location` matching `pattern` that are new or changed
+        since the last run (by size and mtime / ETag), as a Changes: iterate
+        it for their relative paths, read them with location.open(), store
+        what you made of them, then call commit() so the next run skips
+        them. Without commit() they are handed out again."""
+        return Changes(self, key, location, pattern)
+
+
+class Changes:
+    """New and changed files of one location (Source.changes)."""
+
+    def __init__(self, source, key, location, pattern):
+        from .. import storage
+        self.store, self.source, self.key, self.location = storage.load(), source.name, key, location
+        self.listing = location.files(pattern)
+        seen = (self.store.get_doc("locations", self.source)[0] or {}).get(key, {})
+        old = seen.get("files", {}) if seen.get("url") == location.url else {}
+        self.files = [rel for rel, sig in self.listing.items() if old.get(rel) != sig]
+
+    def __iter__(self):
+        return iter(self.files)
+
+    def __len__(self):
+        return len(self.files)
+
+    def commit(self):
+        """Remember the listing: these files count as read."""
+        doc = self.store.get_doc("locations", self.source)[0] or {}
+        doc[self.key] = dict(url=self.location.url, files=self.listing,
+                             at=datetime.now(UTC).isoformat(timespec="seconds"))
+        self.store.put_doc("locations", self.source, doc)
+
 
 # --- cursors: how far each source has been collected ------------------------------
 

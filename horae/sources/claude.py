@@ -1,34 +1,41 @@
 """Claude Code transcripts: the user's prompts to coding agents, with the
 directory they ran in.
 
-Transcripts live in ~/.claude/projects on the machines the agents run on.
-`claude_extract.py` runs there (over ssh) and writes a compact event stream,
-saved as data/raw/<name>/<workspace>-<date>.jsonl.gz; the workspace part maps
-to projects via their `workspaces` patterns.
+Transcripts are read from one or more locations (horae/locations.py) with the
+~/.claude/projects layout: a local folder (the default, when horae runs where
+the agents run), sftp://host/~/.claude/projects for another machine, an S3
+bucket and so on. Fetching reads the transcripts that are new or changed
+since the last run and stores their compact event stream
+(claude_extract.py) as raw/<name>/<workspace>-<timestamp>.jsonl.gz (one per run); the
+workspace (the location's key) maps to projects via their `workspaces`
+patterns.
 
 Records: `work`, type `prompt` (your prompts, with their text) or `agent`;
 subject repo (from the working directory), workspace, topic (the task
 directory). The AI step sees prompts by default (llm = "full").
 
 Options:
-  root   directory holding the repositories on those machines; the first
-         path component below it is taken as the repo name
-  hosts  {workspace = "ssh host"} to collect from
+  root       directory holding the repositories on those machines; the first
+             path component below it is taken as the repo name
+  locations  {workspace = location} to read from; or
+  location   one location (default "~/.claude/projects"), with
+  key        its workspace (default "local")
+  hosts      older form: {workspace = "ssh host"}, read over sftp from
+             ~/.claude/projects there
 """
 
+import io
 import json
-import os
 import re
-import subprocess
-import tempfile
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import datetime
 
 from ..blocks import parse_ts
 from ..ingest import Record, Subject
 from . import Source
+from .claude_extract import extract
 
-EXTRACT = os.path.join(os.path.dirname(__file__), "claude_extract.py")
+DEFAULT = "~/.claude/projects"
 
 
 def prompt_text(text):
@@ -72,8 +79,8 @@ class ClaudeCode(Source):
         the session's dominant repo."""
         seen, evs = set(), []
         for f, line in self.raw.lines("*.jsonl.gz"):
-            ws = f.split("-")[0]
             e = json.loads(line)
+            ws = e.get("ws") or f.split("-")[0]  # older snapshots: from the name
             if not e.get("timestamp") or e["type"] not in ("user", "assistant"):
                 continue
             key = (e.get("sessionId"), e["timestamp"], e["type"])
@@ -96,14 +103,32 @@ class ClaudeCode(Source):
                          subject=Subject(repo=repo, workspace=e["ws"], topic=task_dir(e.get("cwd"))),
                          data=dict(session=e.get("sessionId"), cwd=e.get("cwd")))
 
+    def locations(self, default=None):
+        locs = {ws: f"sftp://{host}/~/.claude/projects" for ws, host in self.opts.get("hosts", {}).items()}
+        locs.update(self.opts.get("locations", {}))
+        if "location" in self.opts or not locs:
+            locs[self.opts.get("key", "local")] = self.opts.get("location", DEFAULT)
+        from ..locations import Location
+        return {ws: Location(spec) for ws, spec in locs.items()}
+
     def fetch(self, frm, to):
-        """Extract all transcripts of each host (the range is not needed:
-        snapshots overlap and are deduplicated on reading)."""
-        for ws, host in self.opts.get("hosts", {}).items():
-            remote = f"/tmp/horae-claude-{ws}.jsonl.gz"
-            with open(EXTRACT) as f:
-                subprocess.run(["ssh", host, "python3", "-", remote], stdin=f, check=True)
-            with tempfile.TemporaryDirectory() as tmp:
-                subprocess.run(["scp", "-q", f"{host}:{remote}", f"{tmp}/x"], check=True)
-                with open(f"{tmp}/x", "rb") as f:
-                    print(self.raw.write(f"{ws}-{date.today()}.jsonl.gz", f.read()))
+        """Extract the transcripts that are new or changed since the last run
+        (the range is not needed: changed transcripts are extracted in full
+        and the overlap is deduplicated on reading)."""
+        stamp = datetime.now().strftime("%Y-%m-%dT%H%M%S")
+        for ws, loc in self.locations().items():
+            todo = self.changes(ws, loc, "*.jsonl")
+            if not todo:
+                print(f"{self.name}/{ws}: no new transcripts")
+                continue
+            out = []
+            for rel in todo:
+                with loc.open(rel) as f:
+                    lines = io.TextIOWrapper(f, encoding="utf-8", errors="replace")
+                    out += [json.dumps(dict(r, ws=ws)) + "\n" for r in extract(lines, rel)]
+            taken, n = set(self.raw.names(f"{ws}-{stamp}*")), ""
+            while f"{ws}-{stamp}{n}.jsonl.gz" in taken:  # a run in the same second
+                n = f".{int(n[1:] or 0) + 1}"
+            print(self.raw.write(f"{ws}-{stamp}{n}.jsonl.gz", "".join(out)),
+                  f"({len(todo)} transcripts, {len(out)} events)")
+            todo.commit()

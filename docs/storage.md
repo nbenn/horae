@@ -56,6 +56,7 @@ flowchart TB
     DRAFT["drafts/&lt;monday&gt;<br/>+ earlier versions"]
     FB["feedback/&lt;monday&gt;"]
     CUR["records/cursors"]
+    LOC["locations/&lt;source&gt;"]
   end
 
   SP -- "horae suggest" --> SUG
@@ -66,7 +67,9 @@ flowchart TB
 
 The timeline is never stored: it is rebuilt from the blobs whenever it's
 needed, so an improved converter applies to old data without collecting it
-again. Each collect run also moves that source's cursor in `records/cursors`.
+again. Each collect run also moves that source's cursor in `records/cursors`;
+sources reading files from [locations](plugins.md#files-from-locations) also
+remember which files they have read, in `locations/<source>`.
 
 | item | kind / key or namespace / name | JSON store file |
 |---|---|---|
@@ -75,6 +78,7 @@ again. Each collect run also moves that source's cursor in `records/cursors`.
 | feedback on sign-off | document `feedback` / `<monday>` | `data/feedback/<monday>.json` |
 | suggestion pass output | document `suggestions` / `<monday>` | `data/suggestions/<monday>.json` |
 | collection cursors | document `records` / `cursors` | `data/records/cursors.json` |
+| files read per location | document `locations` / `<source>` | `data/locations/<source>.json` |
 | native snapshots | blobs `raw/<source>` / any name | `data/raw/<source>/<name>` |
 | booking history | blob `raw/clickup` / `entries.json` | `data/raw/clickup/entries.json` |
 | collected records | blobs `records/<source>` / `<from>_<to>.jsonl.gz` | `data/records/<source>/…` |

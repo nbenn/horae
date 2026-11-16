@@ -14,6 +14,7 @@ Personal setup notes, if present, are in `config/AGENTS.local.md`.
 horae/
   config.py          settings (config/horae.toml), project mapping
   secrets.py         secret providers (Secrets base class; Keychain, command, env)
+  locations.py       where file-based sources read from: paths, sftp://, s3://, ...
   blocks.py          the half-hour grid and shared block rules (no overlaps)
   drafts.py          week drafts: create, repair, edit, lock; invariants
   ingest.py          the record: the one format sources convert their data into
@@ -68,7 +69,9 @@ classes document the interface:
   `fetch(frm, to)` (collect; returns records to store in
   `data/records/<name>/`, or saves native snapshots in `data/raw/<name>/`),
   `convert()` (records from local data whenever read) or
-  `records(lo, hi, roles)` (live). `type = "command"` wraps a program in any
+  `records(lo, hi, roles)` (live). Sources reading files use
+  `self.locations()` and `self.changes()` (`horae/locations.py`: local paths,
+  or URLs via fsspec with the extras `sftp`, `s3`, `http`, `remote`). `type = "command"` wraps a program in any
   language printing records as JSON Lines; `type = "jsonl"` reads files
   dropped into a folder. Everything after conversion happens once, in
   `horae/timeline.py`: dedupe (by id, across sources in config order), project
@@ -126,9 +129,12 @@ All built-ins keep native snapshots in `data/raw/<name>/` (or read local
 files) and convert them into records when read; `docs/ingest.md` lists what
 each produces.
 
-- `claude`: Claude Code transcripts. `claude_extract.py` runs on the machines
-  the agents run on (over ssh, `hosts` option) and writes a compact event
-  stream (timestamps, cwd, prompts truncated to 300 chars, tool names).
+- `claude`: Claude Code transcripts (`~/.claude/projects` layout) from one or
+  more locations keyed by workspace (`locations` option; default the local
+  `~/.claude/projects`; the older `hosts` maps to `sftp://host/~/...`). Only new
+  or changed transcripts are fetched; `claude_extract.py` reduces them to a
+  compact event stream (timestamps, cwd, prompts truncated to 300 chars, tool
+  names) on the horae side, and only that is stored.
 - `github`: commits, PR/issue creation, merges, reviews and comments via the
   `gh` CLI (search + GraphQL; the events API only reaches back ~300 events).
 - `gcal`: Google Calendar from the secret iCal URL, recurring events expanded. Out-of-office all-day events override everything else on
