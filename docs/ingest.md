@@ -186,11 +186,21 @@ never are (whatever the level), and the decision is made in one place
 | source | native input | records |
 |--------|--------------|---------|
 | `claude` | Claude Code transcripts (JSONL, per session), extracted over ssh | `work`, type `prompt` (your prompts, with `text`) or `agent` (the agent's turns, no text); subject `repo` from the working directory (sessions started at the projects root borrow the session's main repo), `workspace`, `topic` = task directory |
-| `github` | GraphQL search results via `gh` | `work`, type `commit`, `pr_opened`, `pr_review`, …; subject `repo`, `topic` = `#<n>`; `text` = title; ids in `commit:` / `issue:` |
+| `github` | GraphQL and commit search results from the GitHub API | `work`, type `commit`, `pr_opened`, `pr_review`, …; subject `repo`, `topic` = `#<n>`; `text` = title; ids in `commit:` / `issue:` |
 | `gcal` | iCal feed, recurring events expanded | `scheduled`, type `event`; subject `title`, `domains` (attendees); attrs from the invitation; id `event:<UID>:<recurrence>` (snapshots collected before UIDs were kept: `gcal:<start>:<title>`); counts and conferencing in `data` |
 | `zoom` | usage CSV export | `attended`, type `call`; subject `title` = topic; attrs `participants`. A call not in the calendar becomes a meeting titled "topic (n participants)" |
 | `activitywatch` | AFK and window buckets (live API or snapshots) | AFK: `presence`, type `afk`, `state`; windows: `context`, type `window`, attrs `app`, `text` = window title (llm `none` by default, and `context` is never sent anyway) |
 | `notes` | Markdown list items in `data/notes.md` | `annotation`, type `note`: `day`/`until` for whole days, `start` (and `end`) for a time of day; `text` |
+
+The `github` source talks to the API directly; `gh` is not needed. Its token
+comes from the secret named by `token_secret`, else from an existing `gh`
+login (`gh auth token`), so on a host with `gh` nothing more is needed. A
+classic token needs `repo` (`public_repo` if all your work is public) and has
+to be authorized for SSO in organizations that enforce it; a fine-grained
+token only finds activity in the repositories it can read (permissions
+Metadata, Contents, Issues and Pull requests: read-only). For GitHub
+Enterprise Server set `api_url = "https://HOST/api/v3"`. Rate limits are
+waited out (up to 15 minutes); other errors fail the collection run.
 
 Two of them as examples, native input first:
 

@@ -26,7 +26,9 @@ horae/
                      PostgreSQL)
   passes/suggest.py  deterministic suggestion pass
   passes/tidy.py     merge/split pass
-  ai/assign.py       AI task/project assignment; ai/providers.py: model backends
+  ai/assign.py       AI task/project assignment; ai/providers.py: model
+                     providers (Provider base class; OpenAI-compatible,
+                     Anthropic, claude CLI)
   web/               HTTP server and the FullCalendar front end (static/)
   __main__.py        CLI: python -m horae serve|suggest|ai|collect|schema
 docs/ingest.md       the record format and the pipeline (roles, rules, privacy)
@@ -57,7 +59,7 @@ and checks the built wheel; pushing a tag `vX.Y.Z` matching the version in
 
 ## Extending
 
-Sources, the billing backend, storage and secrets are chosen in
+Sources, the billing backend, storage, secrets and the AI model are chosen in
 `config/horae.toml` by `type`: a built-in name (see `TYPES` in each package) or
 `"package.module:Class"` for an implementation elsewhere; sources can also be
 registered by name under the entry point group `horae.sources`. The base
@@ -89,6 +91,9 @@ classes document the interface:
   `drafts.SCHEMA` and add a migration in `drafts.MIGRATIONS`. Discovery also
   via the entry point group `horae.storage`.
 - `Secrets` (`horae/secrets.py`): `get` a secret by name, None if missing.
+- `Provider` (`horae/ai/providers.py`): `complete(system, user, schema)` ->
+  `Completion` (validated output, token usage); `available()` (e.g. no key),
+  `local` (requests stay on this machine/network).
 
 Keep personal data (ids, client names, paths, logins) out of the code and the
 committed docs: it belongs in `config/` (git-ignored). The repository is
@@ -129,8 +134,10 @@ each produces.
 - `claude`: Claude Code transcripts. `claude_extract.py` runs on the machines
   the agents run on (over ssh, `hosts` option) and writes a compact event
   stream (timestamps, cwd, prompts truncated to 300 chars, tool names).
-- `github`: commits, PR/issue creation, merges, reviews and comments via the
-  `gh` CLI (search + GraphQL; the events API only reaches back ~300 events).
+- `github`: commits, PR/issue creation, merges, reviews and comments over the
+  GitHub API (GraphQL search + REST commit search; the events API only reaches
+  back ~300 events). Token from `token_secret`, else from an existing `gh`
+  login (`gh auth token`); scopes in the module docstring.
 - `gcal`: Google Calendar from the secret iCal URL, recurring events expanded. Out-of-office all-day events override everything else on
   those days, including recurring meetings that still show as accepted.
 - `command` / `jsonl`: generic sources for plugins (`docs/plugins.md`).
@@ -198,9 +205,14 @@ window: tasks booked or drafted in the 2 weeks before are passed along so
 streams keep their names across weeks, so weeks should be done in order.
 Blocks the user edited (`task_source = "user"`), submitted blocks and meetings
 with a known task are left alone. How the user books time is described in
-`config/ai-conventions.md` and becomes part of the system prompt. Model
-backends: synthetic.new, else the Anthropic API, else the `claude` CLI (see
-`[ai]` in the config). A week takes ~3-4 minutes.
+`config/ai-conventions.md` and becomes part of the system prompt. The model
+comes from `[ai]` (`horae/ai/providers.py`): `type` "openai" (any
+OpenAI-compatible endpoint), "anthropic", "claude-cli" or
+"package.module:Class" (entry point group `horae.ai_providers`), plus an
+optional `fallback` list of `[ai.providers.<name>]` tables tried in order.
+Without `[ai]` the app works and the AI buttons are off; the old keys
+(`synthetic_secret`, ...) still work with a deprecation warning. The tests
+use `tests.fakes.FakeProvider`. A week takes ~3-4 minutes.
 
 ## Persistence
 
