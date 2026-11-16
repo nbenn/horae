@@ -28,33 +28,13 @@ type = "json"
 [secrets]
 type = "keychain"
 
-# The model for the AI step (optional: without [ai] the AI buttons are off).
-# type: "openai" (any OpenAI-compatible endpoint: synthetic.new, OpenAI,
-# OpenRouter, Ollama, vLLM, LiteLLM), "anthropic" (pip install
-# 'horae[anthropic]'), "claude-cli" (the CLI's own login) or
-# "package.module:Class". `local = true` marks a provider whose requests stay
-# on this machine or network (inferred for localhost and private addresses).
-# `fallback` names further providers, tried in order when one fails or has no key.
+# Model backends for the AI step, tried in this order: synthetic.new, the
+# Anthropic API, the `claude` CLI.
 [ai]
-type = "openai"
-url = "https://api.synthetic.new/openai/v1"
-model = "syn:large:text"
-key_secret = "synthetic-api-key"
-fallback = ["anthropic", "cli"]
-
-[ai.providers.anthropic]
-type = "anthropic"
+synthetic_secret = "synthetic-api-key"
+synthetic_model = "syn:large:text"
+anthropic_secret = "anthropic-api-key"
 model = "claude-opus-5-5"
-key_secret = "anthropic-api-key"
-
-[ai.providers.cli]
-type = "claude-cli"
-model = "claude-opus-5-5"
-
-# [ai.providers.ollama]
-# type = "openai"
-# url = "http://127.0.0.1:11434/v1"
-# model = "qwen3:32b"
 
 # Data sources, in the order they are consulted (the first wins when two
 # report the same thing). `type` is a built-in name, a registered plugin or
