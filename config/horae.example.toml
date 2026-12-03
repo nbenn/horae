@@ -49,6 +49,8 @@ hosts = { dev = "devbox" }          # workspace = ssh host
 [sources.github]
 type = "github"
 login = "octocat"
+# token_secret = "github-token"   # else the token of a `gh` login
+# api_url = "https://HOST/api/v3"  # GitHub Enterprise Server
 
 [sources.gcal]
 type = "gcal"

@@ -129,8 +129,10 @@ each produces.
 - `claude`: Claude Code transcripts. `claude_extract.py` runs on the machines
   the agents run on (over ssh, `hosts` option) and writes a compact event
   stream (timestamps, cwd, prompts truncated to 300 chars, tool names).
-- `github`: commits, PR/issue creation, merges, reviews and comments via the
-  `gh` CLI (search + GraphQL; the events API only reaches back ~300 events).
+- `github`: commits, PR/issue creation, merges, reviews and comments over the
+  GitHub API (GraphQL search + REST commit search; the events API only reaches
+  back ~300 events). Token from `token_secret`, else from an existing `gh`
+  login (`gh auth token`); scopes in the module docstring.
 - `gcal`: Google Calendar from the secret iCal URL, recurring events expanded. Out-of-office all-day events override everything else on
   those days, including recurring meetings that still show as accepted.
 - `command` / `jsonl`: generic sources for plugins (`docs/plugins.md`).
