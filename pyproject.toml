@@ -12,7 +12,12 @@ dependencies = [
 [project.optional-dependencies]
 anthropic = ["anthropic"]
 postgres = ["psycopg[binary]>=3.1"]
-dev = ["pytest>=8", "ruff>=0.6"]
+# locations other than local paths (horae/locations.py)
+sftp = ["fsspec>=2023.1", "paramiko>=3"]
+s3 = ["fsspec>=2023.1", "s3fs>=2023.1"]
+http = ["fsspec[http]>=2023.1"]
+remote = ["fsspec>=2023.1"]
+dev = ["pytest>=8", "ruff>=0.6", "fsspec>=2023.1"]
 docs = ["mkdocs-material>=9.5,<10"]
 
 [project.scripts]

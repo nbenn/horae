@@ -1,9 +1,9 @@
-"""Compact event stream from Claude Code transcripts in ~/.claude/projects.
+"""Compact event stream from Claude Code transcripts (~/.claude/projects).
 
-Runs on the machine the agents run on (standalone, stdlib only):
-  python3 claude_extract.py OUT.jsonl.gz
-Keeps timestamps, session, cwd, branch, prompts (truncated to 300 chars) and
-tool names; drops everything else.
+Used by the claude source while fetching: keeps timestamps, session, cwd,
+branch, prompts (truncated to 300 chars) and tool names; drops everything
+else. Stdlib only, so it can also run standalone where the transcripts are:
+  python3 claude_extract.py OUT.jsonl.gz [ROOT]
 """
 
 import glob
@@ -26,12 +26,16 @@ def text_of(content):
     return {}
 
 
-def record(x, f):
+def record(x, rel):
+    """The compact form of transcript line `x` (parsed) of file `rel`
+    (relative to the projects folder), None if it isn't kept."""
+    if not isinstance(x, dict):
+        return None
     t = x.get("type")
     if t not in ("user", "assistant", "custom-title", "pr-link", "system"):
         return None
     r = {k: x.get(k) for k in KEEP}
-    r["file"] = os.path.relpath(f, ROOT)
+    r["file"] = rel
     if t == "custom-title":
         r["title"] = x.get("customTitle") or x.get("title")
     if t == "pr-link":
@@ -44,18 +48,25 @@ def record(x, f):
     return r
 
 
-def main(out):
+def extract(lines, rel):
+    """Compact records of the lines (str) of one transcript."""
+    for line in lines:
+        try:
+            x = json.loads(line)
+        except ValueError:
+            continue
+        r = record(x, rel)
+        if r:
+            yield r
+
+
+def main(out, root=ROOT):
     with gzip.open(out, "wt") as fh:
-        for f in glob.glob(os.path.join(ROOT, "**", "*.jsonl"), recursive=True):
-            for line in open(f, errors="replace"):
-                try:
-                    x = json.loads(line)
-                except ValueError:
-                    continue
-                r = record(x, f)
-                if r:
+        for f in glob.glob(os.path.join(root, "**", "*.jsonl"), recursive=True):
+            with open(f, errors="replace") as lines:
+                for r in extract(lines, os.path.relpath(f, root)):
                     fh.write(json.dumps(r) + "\n")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

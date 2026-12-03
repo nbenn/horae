@@ -41,10 +41,14 @@ model = "claude-opus-5-5"
 # "package.module:Class" (docs/plugins.md). Each may set `llm`: what the AI
 # step may see of its records, "none", "summary" or "full" (defaults: claude
 # and github "full", activitywatch "none", others "summary").
+# claude: transcripts from locations (docs/plugins.md#files-from-locations),
+# keyed by workspace; default the local ~/.claude/projects. sftp:// needs
+# pip install 'horae[sftp]' and uses ~/.ssh/config; s3:// 'horae[s3]'.
 [sources.claude]
 type = "claude"
 root = "/home/me/projects"          # repos live directly below this
-hosts = { dev = "devbox" }          # workspace = ssh host
+locations = { dev = "sftp://devbox/~/.claude/projects" }
+# locations.ci = { url = "s3://bucket/claude", secrets = { key = "s3-key-id", secret = "s3-secret" } }
 
 [sources.github]
 type = "github"
