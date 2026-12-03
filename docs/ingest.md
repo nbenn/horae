@@ -36,7 +36,7 @@ payload (`data`).
 
 ```json
 {
-  "v": 1,
+  "v": 2,
   "id": "commit:acme/parser:3f5c70c",
   "start": "2026-03-03T10:40:00+01:00",
   "type": "commit",
@@ -79,7 +79,7 @@ time went?*
 | `attended`   | interval        | when something actually took place: a call, a visit | `participants` |
 | `presence`   | interval        | the desk was in use, or watched and idle | `state`: `active` or `idle` (required) |
 | `context`    | interval        | what was on screen (window, app, URL); only for the local drill-down, never evidence, never sent | `app` |
-| `absence`    | days            | not working: vacation, sick, public holiday | — |
+| `absence`    | days or interval | not working: vacation, sick, public holiday (days); asleep, out for a run (interval) | — |
 | `booked`     | interval        | time already booked elsewhere (another time tracker) | `hours` (if it differs from the interval) |
 | `annotation` | point or days   | a note or correction from you; overrides collected data | — |
 
@@ -91,7 +91,9 @@ What each role feeds, so the list can be judged as complete or not:
   times or become meetings of their own.
 - `presence` bounds working time to desk sessions where a source covered the
   day; `context` explains a desk session in the drill-down.
-- `absence` empties days; `booked` blocks time like submitted entries do.
+- `absence` empties days; as an interval it is carved out of working time
+  like a meeting and evidence during it is dropped (an agent committing while
+  you sleep); `booked` blocks time like submitted entries do.
 - `annotation` records are shown as flags, passed to the AI step as notes and
   matched by rules (cancellations, days off).
 
@@ -156,10 +158,12 @@ over the suggestion pass and the sources):
    code in the suggestion pass.)
 4. **Cancellations**: a `scheduled` record with `status = cancelled`, or an
    `annotation` at its start time whose text says "cancelled".
-5. **Absence**: `absence` records, plus all-day `scheduled` records and
-   timeless `annotation`s whose text reads as a day off ("vacation", "OOO",
-   "sick", "day off"). The plugin reports what the data says; reading
-   free text as a day off is a harmonize rule, in one place.
+5. **Absence**: `absence` records for whole days, plus all-day `scheduled`
+   records and timeless `annotation`s whose text reads as a day off
+   ("vacation", "OOO", "sick", "day off"). The plugin reports what the data
+   says; reading free text as a day off is a harmonize rule, in one place.
+   `absence` intervals are times away, never days off: meetings and entries
+   already booked win over them (flagged), work doesn't.
 6. **Declined and free time**: `scheduled` records with `response = declined`
    or `busy = false` don't become meetings.
 7. **Privacy**: the effective level is the lower of the source's `llm` and the
@@ -190,6 +194,7 @@ never are (whatever the level), and the decision is made in one place
 | `gcal` | iCal feed, recurring events expanded | `scheduled`, type `event`; subject `title`, `domains` (attendees); attrs from the invitation; id `event:<UID>:<recurrence>` (snapshots collected before UIDs were kept: `gcal:<start>:<title>`); counts and conferencing in `data` |
 | `zoom` | usage CSV export | `attended`, type `call`; subject `title` = topic; attrs `participants`. A call not in the calendar becomes a meeting titled "topic (n participants)" |
 | `activitywatch` | AFK and window buckets (live API or snapshots) | AFK: `presence`, type `afk`, `state`; windows: `context`, type `window`, attrs `app`, `text` = window title (llm `none` by default, and `context` is never sent anyway) |
+| `garmin` | sleep summaries and the activity list of the Garmin Connect Personal API; only times and the activity type are kept | `absence` intervals, type `sleep` or the activity type (`running`, `road_biking`, …); id `garmin:sleep:` / `garmin:activity:` |
 | `notes` | Markdown list items in `data/notes.md` | `annotation`, type `note`: `day`/`until` for whole days, `start` (and `end`) for a time of day; `text` |
 
 Two of them as examples, native input first:

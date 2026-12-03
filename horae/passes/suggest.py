@@ -5,7 +5,9 @@ It decides when you worked, how long each day was and which project each
 block belongs to: working time from `work` records (gaps <= 30m), restricted
 to desk sessions where a presence source covers the day; meetings (with
 actual times from calls) snapped to the half-hour grid and mapped via past
-bookings of the same title. Picking tasks is heuristic (repo name vs.
+bookings of the same title. Times you were away (sleep, sports: `absence`
+intervals) are carved out like meetings, and evidence during them is dropped.
+Picking tasks is heuristic (repo name vs.
 recently used task names) and refined by the AI step.
 
 CLI: python -m horae suggest MONDAY  (stores it as suggestions/<monday>)
@@ -132,12 +134,36 @@ def desk_bins(bins, desk, flags):
     return out
 
 
-def absorb_short(blocks, min_h=1.0):
+def away_slots(away):
+    """Away windows on the grid: each end to the nearest half hour, so a short
+    walk may disappear while a long run takes its slots."""
+    out = []
+    for a in away:
+        s, e = round_slot(a["start"]), round_slot(a["end"])
+        if e > s:
+            out.append((s, e))
+    return out
+
+
+def without_away(bins, desk, away):
+    """Evidence bins and desk sessions outside the away windows: an agent
+    working on its own or a screen left on during a run is no work."""
+    inside = lambda t: any(a["start"] <= t < a["end"] for a in away)
+    bins = {t: c for t, c in bins.items() if not inside(t + BIN / 2)}
+    if desk and away:
+        cuts = sorted((a["start"], a["end"]) for a in away)
+        desk = dict(desk, sessions=[x for s in desk["sessions"] for x in subtract(s, cuts)])
+    return bins, desk
+
+
+def absorb_short(blocks, min_h=1.0, taken=()):
     """Fold work blocks shorter than `min_h` into the nearest work block of the
-    same project by extending it, keeping the day's total. Blocks that grow
-    beyond MAX_BLOCK are split again."""
+    same project by extending it, keeping the day's total, never into `taken`
+    time (booked elsewhere, away). Blocks that grow beyond MAX_BLOCK are split
+    again."""
     def free(s, e, skip):
-        return all(b is skip or b["end"] <= s or b["start"] >= e for b in blocks)
+        return all(b is skip or b["end"] <= s or b["start"] >= e for b in blocks) and \
+            all(y <= s or x >= e for x, y in taken)
 
     changed = True
     while changed:
@@ -176,7 +202,7 @@ def absorb_short(blocks, min_h=1.0):
     return out
 
 
-def suggest_day(day, tl, projects, mhist, tasks, off, desk=None):
+def suggest_day(day, tl, projects, mhist, tasks, off, desk=None, away=()):
     flags = []
     if day in off:
         return dict(date=day.isoformat(), off=off[day], blocks=[], flags=[])
@@ -214,12 +240,19 @@ def suggest_day(day, tl, projects, mhist, tasks, off, desk=None):
     for b in blocks:
         b["start"], b["end"] = snap(b["start"], b["end"])
     blocks = resolve_overlaps(blocks, flags)
-    # time booked elsewhere is carved out like meetings, without a block
+    # meetings win over times away, but say so
+    for b in blocks:
+        for a in away:
+            if a["start"] < b["end"] and b["start"] < a["end"]:
+                flags.append(f"'{b['title']}' {b['start']:%H:%M}-{b['end']:%H:%M} overlaps "
+                             f"{a['type']} {a['start']:%H:%M}–{a['end']:%H:%M} ({a['source']})")
+    # time booked elsewhere and times away are carved out like meetings,
+    # without a block
     taken = [(b["start"], b["end"]) for b in blocks] + \
-        [snap(e.start, e.end) for e in tl.booked() if e.start.date() == day]
+        [snap(e.start, e.end) for e in tl.booked() if e.start.date() == day] + away_slots(away)
     # work
     evidence = activity_bins(tl.work(), day)
-    bins = desk_bins(evidence, desk, flags)
+    bins = desk_bins(*without_away(evidence, desk, away), flags)
     act = Counter()
     for c in bins.values():
         for (pid, _), w in c.items():
@@ -250,7 +283,7 @@ def suggest_day(day, tl, projects, mhist, tasks, off, desk=None):
                     start=x, end=y, kind="work", project=pid, list_id=lst,
                     task_id=tid, task=name, new_task=new, repos=top,
                     why="activity"))
-    blocks = absorb_short(sorted(blocks, key=lambda b: b["start"]))
+    blocks = absorb_short(sorted(blocks, key=lambda b: b["start"]), taken=taken)
     blocks = resolve_overlaps(blocks, flags)
     total = sum(hours(b["end"] - b["start"]) for b in blocks)
     if total > 10:
@@ -273,6 +306,12 @@ def desk_sessions(tl, day):
     return tl.presence(lo, lo + timedelta(days=1), DESK_GAP)
 
 
+def day_away(tl, day):
+    """Times away (sleep, sports) within `day`."""
+    lo = datetime.combine(day, datetime.min.time(), TZ)
+    return tl.away(lo, lo + timedelta(days=1))
+
+
 def build(monday):
     """Suggested days for the week starting at `monday` (a date)."""
     days = [monday + timedelta(days=i) for i in range(7)]
@@ -288,7 +327,7 @@ def build(monday):
     mhist = meeting_history(past.meetings(), [h for h in hist if h["start"] < start])
     tasks = recent_tasks(hist, start)
     off = {d: r for d, r in tl.absent().items() if d in days}
-    return [suggest_day(d, tl, projects, mhist, tasks, off, desk_sessions(tl, d))
+    return [suggest_day(d, tl, projects, mhist, tasks, off, desk_sessions(tl, d), day_away(tl, d))
             for d in days]
 
 

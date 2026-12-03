@@ -7,7 +7,7 @@ const state = {
   monday: null,       // "YYYY-MM-DD"
   draft: null,
   existing: [],
-  desk: [],           // per day: {date, covered, sessions} from ActivityWatch
+  desk: [],           // per day: {date, covered, sessions, away}: desktop use, sleep and sports
   projects: [],
   tasks: {},          // list_id -> [{id, name, recent}]
   selected: null,     // block id
@@ -227,6 +227,7 @@ const calendar = new FullCalendar.Calendar($("calendar"), {
   eventDidMount: (arg) => {
     const p = arg.event.extendedProps;
     if (p.desk) arg.el.addEventListener("click", (e) => showDesk(p.desk, e));
+    if (p.away) arg.el.addEventListener("click", (e) => showAway(p.away, e));
   },
   eventClick: (arg) => {
     if (arg.event.extendedProps.blockId) select(arg.event.extendedProps.blockId);
@@ -351,12 +352,46 @@ function deskSegments() {
   return out;
 }
 
-// the desk sessions as a bar at the left edge of each day
+// times away (sleep, sports) split into the parts a block or a ClickUp entry
+// overlaps by at least 15 minutes (clash) and the rest: [{start, end, clash, away}];
+// shorter overlaps come from rounding to the half hour and are fine
+const CLASH_MIN = 15 * 6e4;
+function awaySegments() {
+  const out = [];
+  const booked = obstacles(null);
+  for (const d of state.desk) {
+    for (const a of d.away || []) {
+      const S = new Date(a.start), E = new Date(a.end);
+      const cuts = [S, E];
+      for (const [x, y] of booked) for (const t of [x, y]) if (t > S && t < E) cuts.push(t);
+      cuts.sort((x, y) => x - y);
+      for (let i = 0; i + 1 < cuts.length; i++) {
+        const [x, y] = [cuts[i], cuts[i + 1]];
+        if (y - x < 1000) continue;
+        const hit = booked.find(([p, q]) => p <= x && y <= q);
+        out.push({ start: x, end: y, away: a, clash: Boolean(hit) && y - x >= CLASH_MIN });
+      }
+    }
+  }
+  return out;
+}
+
+const AWAY_LABEL = (a) => a.type.replace(/_/g, " ");
+// end of a time away: clipped to the day, so midnight is the day's end
+const endHm = (d) => hhmm(d, d.getHours() === 0 && d.getMinutes() === 0);
+
+// the desk sessions as a bar at the left edge of each day, times away on top
 function deskEvents() {
-  return deskSegments().map((g) => ({
-    start: g.start, end: g.end, display: "background",
-    extendedProps: { desk: g.session, classes: ["desk", g.booked ? "booked" : "unbooked"] },
-  }));
+  return [
+    ...deskSegments().map((g) => ({
+      start: g.start, end: g.end, display: "background",
+      extendedProps: { desk: g.session, classes: ["desk", g.booked ? "booked" : "unbooked"] },
+    })),
+    ...awaySegments().map((g) => ({
+      start: g.start, end: g.end, display: "background",
+      extendedProps: { away: g.away, classes: ["desk", "away", ...(g.clash ? ["clash"] : [])] },
+    })),
+  ];
 }
 
 // stored flags that depend on the blocks; they are recomputed on every change
@@ -382,23 +417,44 @@ function liveFlags() {
         own.push(`desk time not booked ${hhmm(g.start)}–${hhmm(g.end)} (${fmtH((g.end - g.start) / 3.6e6)})`);
       }
     }
+    for (const g of awaySegments()) {
+      if (g.clash && isoDate(g.start) === d.date) {
+        own.push(`${AWAY_LABEL(g.away)} ${hhmm(new Date(g.away.start))}–${endHm(new Date(g.away.end))} ` +
+          `(${g.away.source}) is booked ${hhmm(g.start)}–${endHm(g.end)}`);
+      }
+    }
     flags.push(...[...own, ...stored].map((f) => `${d.date.slice(5)}: ${f}`));
   }
   return flags;
 }
 
+function placePop(ev) {
+  const pop = $("desk-pop");
+  pop.hidden = false;
+  const r = pop.getBoundingClientRect();
+  pop.style.left = `${Math.min(ev.clientX + 12, innerWidth - r.width - 8)}px`;
+  pop.style.top = `${Math.max(8, Math.min(ev.clientY - 20, innerHeight - r.height - 8))}px`;
+}
+
+// a time away: what and when, nothing to drill into
+function showAway(a, ev) {
+  ev.stopPropagation();
+  const S = new Date(a.start), E = new Date(a.end);
+  $("desk-title").textContent = "Away";
+  $("desk-time").textContent = `${hhmm(S)} – ${endHm(E)} · ${fmtH((E - S) / 3.6e6)}`;
+  $("desk-body").innerHTML = `<div class="desk-row"><span>${esc(AWAY_LABEL(a))}</span><span>${esc(a.source)}</span></div>`;
+  placePop(ev);
+}
+
 async function showDesk(sess, ev) {
   ev.stopPropagation();
-  const pop = $("desk-pop");
+  $("desk-title").textContent = "Desktop activity";
   const S = new Date(sess.start), E = new Date(sess.end);
   const fmt = (sec) => (sec >= 3600 ? `${Math.floor(sec / 3600)}h ${Math.round((sec % 3600) / 60)}m` : `${Math.max(1, Math.round(sec / 60))}m`);
   const total = (E - S) / 1000;
   $("desk-time").textContent = `${hhmm(S)} – ${hhmm(E)} · ${fmt(total)}`;
   $("desk-body").innerHTML = '<div class="hint">loading…</div>';
-  pop.hidden = false;
-  const r = pop.getBoundingClientRect();
-  pop.style.left = `${Math.min(ev.clientX + 12, innerWidth - r.width - 8)}px`;
-  pop.style.top = `${Math.max(8, Math.min(ev.clientY - 20, innerHeight - r.height - 8))}px`;
+  placePop(ev);
   try {
     const d = await api("GET", `/api/desk/detail?start=${encodeURIComponent(sess.start)}&end=${encodeURIComponent(sess.end)}`);
     const apps = d.apps.filter((a) => a.seconds >= 30);
@@ -814,7 +870,7 @@ async function load(monday) {
       .catch((e) => status(`could not load ClickUp entries: ${e.message}`));
     api("GET", `/api/desk?monday=${monday}`)
       .then((x) => { if (state.monday === monday) { state.desk = x; render(); } })
-      .catch(() => {}); // no ActivityWatch: no desk bar
+      .catch(() => {}); // no desktop or Garmin data: no bar
   } catch (e) {
     status(`failed: ${e.message}`);
   }

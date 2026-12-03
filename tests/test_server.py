@@ -47,7 +47,11 @@ def test_read_endpoints(url):
     assert [t["name"] for t in tasks] == ["parser", "Meetings"]  # history only, no network
     _, desk = call(url, "GET", f"/api/desk?monday={MON}")
     thu = desk[3]
-    assert thu["date"] == "2026-03-05" and len(thu["sessions"]) == 2
+    # the ride 14:30-15:30 is cut out of the afternoon session and shown apart
+    assert thu["date"] == "2026-03-05" and len(thu["sessions"]) == 3
+    assert [(a["type"], a["start"][11:16], a["end"][11:16]) for a in thu["away"]] == [
+        ("cycling", "14:30", "15:30")]
+    assert [a["type"] for a in desk[1]["away"]] == ["sleep"]   # Tue until 07:00
     _, detail = call(url, "GET", "/api/desk/detail?start=2026-03-05T09:00:00%2B01:00"
                                  "&end=2026-03-05T12:00:00%2B01:00")
     assert detail["apps"][0]["app"] == "Editor"

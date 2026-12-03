@@ -137,6 +137,7 @@ TYPES = {
     "gcal": "horae.sources.gcal:GoogleCalendar",
     "zoom": "horae.sources.zoom:ZoomExport",
     "activitywatch": "horae.sources.activitywatch:ActivityWatch",
+    "garmin": "horae.sources.garmin:Garmin",
     "notes": "horae.sources.notes:Notes",
     "command": "horae.sources.command:Command",
     "jsonl": "horae.sources.command:Folder",

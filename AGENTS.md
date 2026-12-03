@@ -143,6 +143,11 @@ each produces.
   records) are only shown locally in the app's drill-down and must never be
   sent to an LLM (the timeline never describes them; `llm` defaults to
   "none").
+- `garmin`: sleep and sports activities from the Garmin Connect Personal API
+  (API key from `api_key_secret`, exchanged for a token on every run). Only
+  times and the activity type are stored, never health data. They become
+  `absence` intervals: carved out of the suggestions like meetings, with
+  evidence during them dropped.
 - `notes`: dated free-text notes (vacation, offline work, meetings not in the
   calendar, corrections) in `data/notes.md`. They take precedence over
   collected activity.
@@ -159,6 +164,8 @@ drafts only pick up new data when regenerated.
 (gaps <= 30m), restricted to desk sessions where a presence source covered
 the day (a session with evidence within 30m counts in full, evidence while
 the desktop was idle is dropped, sessions without evidence are flagged).
+Times away (sleep, sports: `absence` intervals) are carved out like meetings
+and evidence during them is dropped; meetings win over them, with a flag.
 Calendar meetings (with actual times from calls) are snapped to the half-hour
 grid, carved out and mapped via past bookings of the same title. Short blocks
 are folded into neighbours, long ones split at 2.5h. Task choice within a
@@ -176,9 +183,11 @@ can be unlocked again to add something and submit once more). Never trigger
 submission yourself: it writes to the user's billing account and is only done
 by the user from the UI. Suggestions are deliberately over-estimates that the
 user trims. A bar at the left of each day shows desk sessions (green where a
-block or booked entry covers them, orange where nothing is booked); clicking
-it shows time per app and window title. Flags that depend on the blocks (long
-day, missing project or task, overlaps, unbooked desk time) are recomputed in
+block or booked entry covers them, orange where nothing is booked) and times
+away (blue; red where a block or booked entry overlaps them by 15m or more);
+clicking it shows time per app and window title. Flags that depend on the blocks (long
+day, missing project or task, overlaps, unbooked desk time, booked time
+away) are recomputed in
 the browser on every change; the others (notes, cancelled meetings, Zoom
 calls, trimmed overlaps) are stored with the draft when it is built.
 

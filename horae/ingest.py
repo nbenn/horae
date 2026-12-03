@@ -19,10 +19,13 @@ from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # version -> function migrating a record (a dict) of that version to version + 1
-MIGRATIONS = {}
+MIGRATIONS = {
+    # 2: `absence` records may also be intervals (sleep, sports): nothing to change
+    1: lambda obj: obj,
+}
 
 Llm = Literal["none", "summary", "full"]
 LLM_LEVELS = ("none", "summary", "full")
@@ -83,7 +86,7 @@ ATTRS = dict(work=NoAttrs, scheduled=ScheduledAttrs, attended=AttendedAttrs,
 # which time shapes a role allows: point (start), interval (start+end), days
 SHAPES = dict(work={"point", "interval"}, scheduled={"interval", "days"},
               attended={"interval"}, presence={"interval"}, context={"interval"},
-              absence={"days"}, booked={"interval"},
+              absence={"days", "interval"}, booked={"interval"},
               annotation={"point", "interval", "days"})
 
 
