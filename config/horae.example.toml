@@ -63,6 +63,15 @@ min_minutes = 5
 type = "activitywatch"
 url = "http://127.0.0.1:5600/api/0"
 
+# Sleep and sports from the Garmin Connect Personal API (Account -> Personal
+# API Key): times you were definitely not working. Only times and the
+# activity type are stored.
+# [sources.garmin]
+# type = "garmin"
+# api_key_secret = "garmin-api-key"
+# exclude = ["walking"]   # or activities = ["running", "cycling", ...]
+# min_minutes = 15
+
 [sources.notes]
 type = "notes"
 path = "data/notes.md"

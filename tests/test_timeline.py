@@ -146,3 +146,15 @@ def test_full_level_shows_texts_but_never_payloads():
     d = timeline.describe(build(Listed("ed", recs, llm="full")).entries)
     assert d["ed"]["items"] == ["09:00 edit [api #7]: plan"] and d["ed"]["n"] == {"edit": 2}
     assert "/home/me/x" not in str(d) and "hidden" not in str(d) and "Inbox" not in str(d)
+
+
+def test_times_away_are_no_days_off():
+    recs = [dict(type="sleep", role="absence", start=at(2, "23:00").isoformat(),
+                 end=at(3, "07:00").isoformat()),
+            dict(type="running", role="absence", **iv(3, "12:00", "13:00")),
+            dict(type="hr", role="absence", day="2026-03-07")]
+    tl = build(Listed("g", recs))
+    assert list(tl.absent()) == [at(7, "00:00").date()]
+    lo = at(3, "00:00")
+    assert [(a["type"], a["start"], a["end"]) for a in tl.away(lo, lo + timedelta(days=1))] == [
+        ("sleep", lo, at(3, "07:00")), ("running", at(3, "12:00"), at(3, "13:00"))]

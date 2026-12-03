@@ -82,6 +82,12 @@ type = "zoom"
 type = "activitywatch"
 url = "http://127.0.0.1:9/api/0"   # nothing listens: snapshots are used
 
+[sources.garmin]
+type = "garmin"
+api_key_secret = "garmin"
+url = "http://127.0.0.1:9"         # nothing listens: tests use snapshots or a fake
+exclude = ["walking"]
+
 [sources.notes]
 type = "notes"
 
@@ -145,7 +151,7 @@ def write_data(store):
                      cwd="/work/parser", text="<command-name>/review</command-name>"
                      "<command-args>pr 7</command-args>"))
     write_jsonl(raw("claude"), "dev-2026-03-06.jsonl.gz", rows)
-    # GitHub: commits Tue, and Thu at 10:00 and 20:00
+    # GitHub: commits Mon at noon, Tue, and Thu at 10:00 and 20:00
     gh = [dict(ts=iso(at(3, "10:40")), kind="commit", repo="acme/parser", number=7,
                title="Recover from errors", url="u1", sha="a"),
           dict(ts=iso(at(3, "10:41")), kind="commit", repo="acme/parser", number=7,
@@ -153,7 +159,9 @@ def write_data(store):
           dict(ts=iso(at(5, "10:00")), kind="pr_opened", repo="acme/api", number=3,
                title="API v2", url="u2"),
           dict(ts=iso(at(5, "20:00")), kind="commit", repo="acme/api", number=3,
-               title="late agent commit", url="u2", sha="c")]
+               title="late agent commit", url="u2", sha="c"),
+          dict(ts=iso(at(2, "12:20")), kind="commit", repo="acme/api", number=3,
+               title="agent commit during a run", url="u2", sha="m")]
     write_jsonl(raw("github"), "octocat-2026-02-23_2026-03-08.jsonl.gz", gh)
     # calendar: a weekly ACME sync (booked last week), a team meeting, vacation Fri
     cal = []
@@ -186,6 +194,17 @@ def write_data(store):
            dict(start=iso(at(5, "10:35")), end=iso(at(5, "11:00")), app="Browser", title="Docs"),
            dict(start=iso(at(5, "11:00")), end=iso(at(5, "11:30")), app="Editor", title="api.py")]
     write_jsonl(raw("activitywatch"), "window-2026-03-02_2026-03-08.jsonl.gz", win)
+    # Garmin: Monday night's sleep, a run Mon at noon (while an agent
+    # committed), a ride Thu 14:30-15:30 (desktop left on), a short swim and a
+    # walk (both skipped)
+    utc = lambda t: t.astimezone(ZoneInfo("UTC")).isoformat()
+    write_jsonl(raw("garmin"), "sleep-2026-03-02_2026-03-08.jsonl.gz",
+                [dict(id="n1", start=utc(at(2, "23:00")), end=utc(at(3, "07:00")))])
+    write_jsonl(raw("garmin"), "activities-2026-03-02_2026-03-08.jsonl.gz", [
+        dict(id="a1", type="running", start=utc(at(2, "12:00")), end=utc(at(2, "13:00"))),
+        dict(id="a2", type="cycling", start=utc(at(5, "14:30")), end=utc(at(5, "15:30"))),
+        dict(id="a3", type="lap_swimming", start=utc(at(5, "18:00")), end=utc(at(5, "18:10"))),
+        dict(id="a4", type="walking", start=utc(at(5, "19:00")), end=utc(at(5, "20:00")))])
     # booking history (ClickUp's raw format)
     def entry(eid, s, e, tid, name, lst, lname):
         return dict(id=eid, start=str(int(s.timestamp() * 1000)),

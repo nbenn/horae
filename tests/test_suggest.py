@@ -61,7 +61,16 @@ def test_desk_sessions_bound_work_time(week):
     # the desk session with evidence counts in full; the agent commit at
     # 20:00, while the desktop was idle, is dropped
     assert [(b["start"], b["end"]) for b in thu["blocks"]] == [(at(5, "09:30"), at(5, "11:30"))]
-    assert any("desk time without work signals 14:00–16:00" in f for f in thu["flags"])
+    # the ride 14:30-15:30 is taken out of the session without evidence
+    assert any("desk time without work signals 14:00–14:30" in f for f in thu["flags"])
+    assert any("desk time without work signals 15:30–16:00" in f for f in thu["flags"])
+
+
+def test_times_away_drop_evidence(week):
+    # an agent committed during Monday's run: no work; the night before Tue
+    # makes no day off
+    mon, tue = week["2026-03-02"], week["2026-03-03"]
+    assert mon["blocks"] == [] and not mon.get("off") and not tue.get("off")
 
 
 def test_desk_bins_keeps_evidence_outside_the_watched_span():
@@ -78,3 +87,20 @@ def test_absorb_short_folds_into_same_project():
     b = dict(start=at(3, "11:00"), end=at(3, "11:30"), kind="work", project="p", repos=["y"])
     out = suggest.absorb_short([a, b])
     assert len(out) == 1 and out[0]["end"] == at(3, "11:30") and out[0]["repos"] == ["x", "y"]
+
+
+def test_meetings_win_over_times_away_and_short_blocks_dont_fold_into_them():
+    from horae.config import Projects
+    from .test_timeline import Listed, build, iv
+    recs = [dict(type="event", role="scheduled", subject=dict(title="Call"), **iv(4, "12:30", "13:00")),
+            dict(type="running", role="absence", **iv(4, "12:00", "13:00")),
+            *[dict(type="edit", role="work", subject=dict(repo="acme/api"),
+                   start=at(4, hm).isoformat()) for hm in ("11:00", "11:30", "11:50", "13:40")]]
+    tl = build(Listed("s", recs))
+    day = at(4, "00:00").date()
+    d = suggest.suggest_day(day, tl, Projects(), {}, {}, {}, None, suggest.day_away(tl, day))
+    # the half hour after the run is folded into the morning block, which
+    # grows backwards, not into the run
+    assert [(b["kind"], b["start"], b["end"]) for b in d["blocks"]] == [
+        ("work", at(4, "10:30"), at(4, "12:00")), ("meeting", at(4, "12:30"), at(4, "13:00"))]
+    assert "'Call' 12:30-13:00 overlaps running 12:00–13:00 (s)" in d["flags"]

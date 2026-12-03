@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -16,7 +16,7 @@ def by_name():
 
 def test_sources_load_in_config_order():
     assert [s.name for s in sources.load()] == [
-        "claude", "github", "gcal", "zoom", "activitywatch", "notes", "editor"]
+        "claude", "github", "gcal", "zoom", "activitywatch", "garmin", "notes", "editor"]
 
 
 def records(name, role=None):
@@ -105,3 +105,54 @@ def test_activitywatch_falls_back_to_snapshots():
     assert [(r.attrs["app"], r.text) for r in ctx][0] == ("Editor", "api.py")
     assert aw.records(at(5, "00:00"), at(6, "00:00"), roles={"context"}) == ctx
     assert aw.llm == "none"
+
+
+def test_garmin_keeps_times_only_and_filters_activities():
+    recs = records("garmin")
+    assert all(r.role == "absence" and r.shape == "interval" for r in recs)
+    assert [(r.type, r.start, r.end) for r in recs] == [
+        ("sleep", at(2, "23:00"), at(3, "07:00")),
+        ("running", at(2, "12:00"), at(2, "13:00")),
+        ("cycling", at(5, "14:30"), at(5, "15:30"))]   # the swim is short, walks are excluded
+
+
+def test_garmin_fetch_stores_minimal_rows(monkeypatch):
+    from horae.sources import garmin
+    src = garmin.Garmin("g", api_key_secret="k", min_minutes=0)
+    calls = []
+
+    def get(tok, path, params):
+        calls.append((path, params))
+        if path == garmin.SLEEP:
+            return [dict(id=7, calendarDate="2026-03-03", sleepStartTimestampGMT=1772488800000,
+                         sleepEndTimestampGMT=1772517600000, avgHeartRate=57, sleepScores={}),
+                    dict(id=8, calendarDate="2026-03-04", sleepStartTimestampGMT=None)]
+        return [dict(activityId=9, activityName="Zurich Running", startTimeGMT="2026-03-03 11:00:00",
+                     elapsedDuration=3600.5, startLatitude=47.4, activityType=dict(typeKey="running"))]
+
+    monkeypatch.setattr(src, "token", lambda: "tok")
+    monkeypatch.setattr(src, "get", get)
+    src.fetch("2026-03-01", "2026-04-15")
+    assert [c[1]["startDate"] for c in calls if c[0] == garmin.SLEEP] == ["2026-03-01", "2026-04-01"]
+    text = "".join(line for _, line in src.raw.lines("*.jsonl.gz"))
+    assert "57" not in text and "Zurich" not in text and "47.4" not in text  # times and type only
+    recs = src.convert()
+    assert [(r.id, r.type, r.start, r.end - r.start) for r in recs] == [
+        ("garmin:sleep:7", "sleep", datetime(2026, 3, 2, 22, 0, tzinfo=UTC), timedelta(hours=8)),
+        ("garmin:activity:9", "running", datetime(2026, 3, 3, 11, 0, tzinfo=UTC),
+         timedelta(seconds=3600.5))]
+
+
+def test_garmin_errors_name_the_status_only(monkeypatch):
+    import io
+    import urllib.error
+    from horae.sources import garmin
+    monkeypatch.setenv("HORAE_SECRET_K", "s3cret")
+
+    def refuse(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 401, "no", {}, io.BytesIO(b"bad key s3cret"))
+
+    monkeypatch.setattr(garmin.urllib.request, "urlopen", refuse)
+    with pytest.raises(garmin.GarminError) as e:
+        garmin.Garmin("g", api_key_secret="k").token()
+    assert "HTTP 401" in str(e.value) and "s3cret" not in str(e.value)

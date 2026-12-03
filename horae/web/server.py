@@ -17,7 +17,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from .. import backends, drafts, sources, storage, timeline
-from ..blocks import TZ, seconds
+from ..blocks import TZ, seconds, subtract
 from ..config import Projects
 from ..drafts import LOCK
 from ..passes.suggest import to_json
@@ -57,18 +57,23 @@ def existing_entries(monday):
 # --- desktop activity (stays local, never sent to an LLM) -------------------
 
 def desk(monday):
-    """Per day: desk sessions (breaks up to 5 minutes joined) and the span the
-    presence source covered."""
+    """Per day: desk sessions (breaks up to 5 minutes joined), the span the
+    presence source covered, and the times away (sleep, sports), which are
+    taken out of the sessions."""
     lo, hi = week_bounds(monday)
-    tl = timeline.build(lo, hi, roles={"presence"})
+    tl = timeline.build(lo, hi, roles={"presence", "absence"})
     out = []
     for i in range(7):
         s = lo + timedelta(days=i)
         p = tl.presence(s, s + timedelta(days=1), timedelta(minutes=5))
+        away = tl.away(s, s + timedelta(days=1))
+        cuts = sorted((a["start"], a["end"]) for a in away)
+        sessions = [x for ss in p["sessions"] for x in subtract(ss, cuts)] if p else []
         out.append(dict(date=s.date().isoformat(),
                         covered=[t.isoformat() for t in p["covered"]] if p else None,
-                        sessions=[[a.isoformat(), b.isoformat()] for a, b in p["sessions"]]
-                        if p else []))
+                        sessions=[[a.isoformat(), b.isoformat()] for a, b in sessions],
+                        away=[dict(start=a["start"].isoformat(), end=a["end"].isoformat(),
+                                   type=a["type"], source=a["source"]) for a in away]))
     return out
 
 

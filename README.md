@@ -7,7 +7,8 @@ suggested time blocks, lets you review and adjust them in a week view, and
 submits the result to your billing backend when you sign off.
 
 - **Sources**: Claude Code transcripts, GitHub activity, Google Calendar, Zoom
-  usage exports, ActivityWatch (desktop activity), free-text notes. Each
+  usage exports, ActivityWatch (desktop activity), Garmin (sleep and sports:
+  times you weren't working), free-text notes. Each
   converts its data into one record format, so new data streams are plugins
   in any language (`docs/ingest.md`, `docs/plugins.md`); deduplication,
   project mapping and what the AI may see are handled once, for all of them.

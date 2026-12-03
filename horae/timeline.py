@@ -13,8 +13,9 @@ Rules:
      of its own
   4. a `scheduled` record is cancelled by status = cancelled, or by an
      `annotation` at its start time whose text says "cancel..."
-  5. absent days: `absence` records, plus all-day `scheduled` records and
-     whole-day `annotation`s whose text reads as a day off
+  5. absent days: `absence` records for whole days, plus all-day
+     `scheduled` records and whole-day `annotation`s whose text reads as a
+     day off; `absence` intervals (sleep, sports) are times away (`away()`)
   6. `scheduled` records you declined or that leave you free are no meetings
   7. privacy: a record's effective llm level is the lower of the source's and
      its own; `context`, `presence` and `data` never reach the AI step
@@ -150,7 +151,7 @@ class Timeline:
         off = {}
         for e in self.of("scheduled", "annotation", "absence"):
             if e.role == "absence":
-                why = e.text or e.type
+                why = (e.text or e.type) if e.shape == "days" else None
             elif e.role == "scheduled" and (e.shape == "days" or e.attrs["all_day"]):
                 why = e.subject.title if e.subject.title and OFF.search(e.subject.title) else None
             elif e.role == "annotation" and e.shape == "days":
@@ -163,6 +164,19 @@ class Timeline:
                     off[d] = why
                     d += timedelta(days=1)
         return off
+
+    def away(self, lo=None, hi=None):
+        """Times you were definitely not working (`absence` intervals: sleep,
+        sports) overlapping [lo, hi), clipped to it, as dicts: start, end,
+        type, text, source."""
+        out = []
+        for e in self.of("absence"):
+            if e.shape != "interval":
+                continue
+            s, t = max(e.start, lo) if lo else e.start, min(e.end, hi) if hi else e.end
+            if t > s:
+                out.append(dict(start=s, end=t, type=e.type, text=e.text, source=e.source))
+        return out
 
     # --- meetings (rules 3, 4, 6) --------------------------------------------------
 
