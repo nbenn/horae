@@ -18,6 +18,9 @@
                                              (frozen blocks are kept)
   python -m horae drafts MONDAY --delete     delete a week's draft (it is
                                              created anew when next opened)
+  python -m horae conventions                check config/conventions.toml and
+                                             show the rules as the AI step gets
+                                             them
   python -m horae schema                     JSON Schema of a record (the
                                              ingest format, docs/ingest.md)
 
@@ -84,12 +87,39 @@ def ai(monday, *flags):
             print(f"{b['start'][:16]}  {task[:40]:40}  {a['reason']}")
 
 
+def conventions():
+    from .config import Projects
+    from .conventions import ConventionsError, load
+    projects = Projects()
+    try:
+        c = load(projects=projects)
+    except ConventionsError as e:
+        sys.exit(str(e))
+    b = c.blocks
+    print(f"blocks: {b.min_hours}h to {b.max_hours}h suggested, "
+          f"tidy merges up to {b.merge_max_hours}h")
+    for pid in [None, *projects.p]:
+        r = c.rules(pid)
+        what = r.task if r.granularity == "project" else r.name or "-"
+        print(f"{pid or '(other lists)':16} {r.granularity:8} {what}")
+    for m in c.meetings:
+        print(f"meetings '{m.title}'{' in ' + m.project if m.project else ''}: {m.task}")
+    text = c.prompt(projects)
+    print("\nfor the AI step:\n" + (text or "(no structured rules)"))
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__)
         return
     cmd, args = argv[0], argv[1:]
     if cmd == "serve":
+        from .config import Projects
+        from .conventions import ConventionsError, load
+        try:  # mistakes in the conventions show up now, not on first use
+            load(projects=Projects())
+        except ConventionsError as e:
+            sys.exit(str(e))
         from .web.server import serve
         serve(int(args[0]) if args else 8790)
     elif cmd == "suggest":
@@ -101,6 +131,8 @@ def main(argv):
         collect(*args)
     elif cmd == "drafts":
         drafts(*args)
+    elif cmd == "conventions":
+        conventions()
     elif cmd == "schema":
         from .ingest import schema
         print(json.dumps(schema(), indent=1))

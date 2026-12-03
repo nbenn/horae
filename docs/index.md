@@ -23,6 +23,8 @@ submits the result to your billing backend when you sign off.
   ingestion runs.
 - [Writing a plugin](plugins.md): an external command, a folder of files, or a
   Python class.
+- [Booking conventions](conventions.md): rules for task granularity, naming,
+  meetings and block lengths that every pass follows.
 
 Setup and usage are in the
 [README](https://github.com/nbenn/horae#readme).

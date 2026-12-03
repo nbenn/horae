@@ -1,0 +1,39 @@
+# Copy to config/conventions.toml and adapt (git-ignored). Optional: without
+# it, tasks are picked heuristically and by the AI step, guided by the free
+# text in config/ai-conventions.md. These rules are read by the suggestion
+# pass, the tidy pass and the AI step (and rendered into its prompt); check
+# them with `python -m horae conventions`.
+
+# Lengths of suggested blocks, in hours (multiples of 0.5).
+[blocks]
+min_hours = 1.0         # shorter work blocks are folded into neighbours
+max_hours = 2.5         # suggested work blocks are split above this
+merge_max_hours = 5.0   # "Tidy" joins same-task blocks up to this, splits longer ones
+
+# Task granularity and naming, for every project unless overridden below:
+#   "stream"  work streams the AI picks (default); `name` says how new ones
+#             are named
+#   "repo"    one task per repository, named by `name` (default "{repo}")
+#   "issue"   one task per issue, PR or task directory, named by `name`
+#             (default "{repo} {topic}")
+#   "project" all work on the one task `task`
+# Placeholders in names: {repo}, {topic}, {project} (the project's name).
+[tasks]
+granularity = "stream"
+name = "{repo}: {topic}"
+
+# Per project (ids as in projects.toml).
+[projects.acme]
+granularity = "repo"
+
+[projects.internal]
+granularity = "project"
+task = "Internal"
+
+# Default tasks for meetings, by title (shell-style globs, case-insensitive;
+# the first match wins, before past bookings of the same meeting). `project`
+# restricts a rule to that project, or puts unmapped meetings there.
+[[meetings]]
+title = "*standup*"
+project = "acme"
+task = "Meetings"

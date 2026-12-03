@@ -3,16 +3,18 @@
 import os
 from datetime import datetime, timedelta
 
+from .. import conventions
 from ..blocks import block_day, resolve_overlaps, seconds as ms
 
-MAX_BLOCK_H = 5.0
 
-
-def tidy(draft, cap=MAX_BLOCK_H):
+def tidy(draft, cap=None):
     """Join touching work blocks on the same task as long as the result stays
-    within `cap` hours, and split work blocks longer than `cap` into equal
+    within `cap` hours (default: `merge_max_hours` of the booking
+    conventions, 5h), and split work blocks longer than `cap` into equal
     parts on the 30 minute grid. Submitted blocks and locked days are left
     alone."""
+    if cap is None:
+        cap = conventions.load().blocks.merge_max_hours
     locked = set(draft.get("locked_days", []))
 
     def key(b):

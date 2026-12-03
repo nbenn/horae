@@ -98,7 +98,7 @@ def test_meetings_win_over_times_away_and_short_blocks_dont_fold_into_them():
                    start=at(4, hm).isoformat()) for hm in ("11:00", "11:30", "11:50", "13:40")]]
     tl = build(Listed("s", recs))
     day = at(4, "00:00").date()
-    d = suggest.suggest_day(day, tl, Projects(), {}, {}, {}, None, suggest.day_away(tl, day))
+    d = suggest.suggest_day(day, tl, Projects(), {}, {}, {}, None, away=suggest.day_away(tl, day))
     # the half hour after the run is folded into the morning block, which
     # grows backwards, not into the run
     assert [(b["kind"], b["start"], b["end"]) for b in d["blocks"]] == [

@@ -7,8 +7,9 @@ to desk sessions where a presence source covers the day; meetings (with
 actual times from calls) snapped to the half-hour grid and mapped via past
 bookings of the same title. Times you were away (sleep, sports: `absence`
 intervals) are carved out like meetings, and evidence during them is dropped.
-Picking tasks is heuristic (repo name vs.
-recently used task names) and refined by the AI step.
+Tasks follow the booking conventions (horae/conventions.py: one task per
+project, repo or issue, meeting rules); where those leave it open, picking is
+heuristic (repo name vs. recently used task names) and refined by the AI step.
 
 CLI: python -m horae suggest MONDAY  (stores it as suggestions/<monday>)
 """
@@ -18,7 +19,7 @@ import json
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 
-from .. import backends, sources, storage, timeline
+from .. import backends, conventions, sources, storage, timeline
 from ..blocks import (MAX_BLOCK, SLOT, TZ, hours, resolve_overlaps, round_slot, snap,
                       split_block, subtract)
 from ..config import Projects
@@ -59,6 +60,13 @@ def recent_tasks(hist, before, days=120):
     return out
 
 
+def find_task(list_id, name, tasks):
+    """Id of the recently used task of `list_id` named `name` (any case)."""
+    n = (name or "").strip().lower()
+    return next((t for t, x in tasks.get(list_id, []) if x.strip().lower() == n), None) \
+        if n else None
+
+
 def pick_task(list_id, repo, tasks):
     if not repo:
         return None, None, False
@@ -76,12 +84,12 @@ def pick_task(list_id, repo, tasks):
 # --- core -----------------------------------------------------------------
 
 def activity_bins(events, day):
-    """Per 5-minute bin of `day`: Counter of (project, repo) weights."""
+    """Per 5-minute bin of `day`: Counter of (project, repo, topic) weights."""
     lo = datetime.combine(day, datetime.min.time(), TZ)
     bins = defaultdict(Counter)
     for e in events:
         if e.start.date() == day:
-            bins[int((e.start - lo) / BIN)][(e.project, e.repo)] += 1
+            bins[int((e.start - lo) / BIN)][(e.project, e.repo, e.subject.topic)] += 1
     if not bins:
         return {}
     # normalise each bin to weight 1, then fill short gaps
@@ -156,10 +164,10 @@ def without_away(bins, desk, away):
     return bins, desk
 
 
-def absorb_short(blocks, min_h=1.0, taken=()):
+def absorb_short(blocks, min_h=1.0, max_h=MAX_BLOCK, taken=()):
     """Fold work blocks shorter than `min_h` into the nearest work block of the
     same project by extending it, keeping the day's total, never into `taken`
-    time (booked elsewhere, away). Blocks that grow beyond MAX_BLOCK are split
+    time (booked elsewhere, away). Blocks that grow beyond `max_h` are split
     again."""
     def free(s, e, skip):
         return all(b is skip or b["end"] <= s or b["start"] >= e for b in blocks) and \
@@ -186,6 +194,9 @@ def absorb_short(blocks, min_h=1.0, taken=()):
                     if free(s, e, b):
                         b["start"], b["end"] = s, e
                         b["repos"] = list(dict.fromkeys(b["repos"] + small["repos"]))[:3]
+                        if small.get("topics"):
+                            b["topics"] = list(dict.fromkeys(
+                                b.get("topics", []) + small["topics"]))[:3]
                         changed = True
                         break
                 if changed:
@@ -195,14 +206,15 @@ def absorb_short(blocks, min_h=1.0, taken=()):
                 break
     out = []
     for b in sorted(blocks, key=lambda b: b["start"]):
-        if b["kind"] == "work" and hours(b["end"] - b["start"]) > MAX_BLOCK:
-            out += [dict(b, start=s, end=e) for s, e in split_block(b["start"], b["end"])]
+        if b["kind"] == "work" and hours(b["end"] - b["start"]) > max_h:
+            out += [dict(b, start=s, end=e) for s, e in split_block(b["start"], b["end"], max_h)]
         else:
             out.append(b)
     return out
 
 
-def suggest_day(day, tl, projects, mhist, tasks, off, desk=None, away=()):
+def suggest_day(day, tl, projects, mhist, tasks, off, desk=None, conv=None, away=()):
+    conv = conv or conventions.Conventions()
     flags = []
     if day in off:
         return dict(date=day.isoformat(), off=off[day], blocks=[], flags=[])
@@ -216,7 +228,13 @@ def suggest_day(day, tl, projects, mhist, tasks, off, desk=None, away=()):
             b["llm"] = "none"
         past = mhist.get(m["title"])
         pid = m["project"]
-        if past and (pid is None or projects.by_list(past[0][0]) == pid):
+        rule = conv.meeting(m["title"], pid)
+        if rule:
+            pid = rule.project or pid or (projects.by_list(past[0][0]) if past else None)
+            lst = projects.list_id(pid)
+            b.update(project=pid, list_id=lst, task_id=find_task(lst, rule.task, tasks),
+                     task=rule.task, why="booking convention")
+        elif past and (pid is None or projects.by_list(past[0][0]) == pid):
             (lst, tid, name), n = past
             b.update(project=projects.by_list(lst), list_id=lst, task_id=tid,
                      task=name, why=f"booked like this {n}x before")
@@ -255,14 +273,14 @@ def suggest_day(day, tl, projects, mhist, tasks, off, desk=None, away=()):
     bins = desk_bins(*without_away(evidence, desk, away), flags)
     act = Counter()
     for c in bins.values():
-        for (pid, _), w in c.items():
+        for (pid, *_), w in c.items():
             act[pid] += w * hours(BIN)
     for s, e in spans(bins, SPAN_GAP):
         s, e = round_slot(s), round_slot(e)
         if e <= s:
             e = s + SLOT
         for a, b in subtract((s, e), sorted(taken)):
-            for x, y in split_block(round_slot(a), round_slot(b)):
+            for x, y in split_block(round_slot(a), round_slot(b), conv.blocks.max_hours):
                 w = Counter()
                 for t, c in bins.items():
                     if x <= t < y:
@@ -270,20 +288,28 @@ def suggest_day(day, tl, projects, mhist, tasks, off, desk=None, away=()):
                 if not w:
                     continue
                 proj = Counter()
-                repo = Counter()
-                for (pid, r), v in w.items():
-                    proj[pid] += v
-                    if r:
-                        repo[r] += v
+                for (p, _, _), v in w.items():
+                    proj[p] += v
                 pid = proj.most_common(1)[0][0]
+                # repos and topics of the dominant project only
+                repo, topic = Counter(), Counter()
+                for (p, r, t), v in w.items():
+                    if p == pid and r:
+                        repo[r] += v
+                    if p == pid and t:
+                        topic[t] += v
                 lst = projects.list_id(pid)
                 top = [r for r, _ in repo.most_common(3)]
-                tid, name, new = pick_task(lst, top[0] if top else None, tasks)
+                tops = [t for t, _ in topic.most_common(3)]
                 blocks.append(dict(
                     start=x, end=y, kind="work", project=pid, list_id=lst,
-                    task_id=tid, task=name, new_task=new, repos=top,
-                    why="activity"))
-    blocks = absorb_short(sorted(blocks, key=lambda b: b["start"]), taken=taken)
+                    repos=top, topics=tops, why="activity"))
+    blocks = absorb_short(sorted(blocks, key=lambda b: b["start"]),
+                          conv.blocks.min_hours, conv.blocks.max_hours, taken)
+    # tasks once blocks are final, so merged blocks are named by what they hold
+    for b in blocks:
+        if b["kind"] == "work":
+            name_task(b, projects, tasks, conv)
     blocks = resolve_overlaps(blocks, flags)
     total = sum(hours(b["end"] - b["start"]) for b in blocks)
     if total > 10:
@@ -296,6 +322,26 @@ def suggest_day(day, tl, projects, mhist, tasks, off, desk=None, away=()):
                 activity=spans(evidence, BIN),
                 desk_hours=round(sum(hours(e - s) for s, e in desk["sessions"]), 2)
                 if desk else None)
+
+
+def name_task(b, projects, tasks, conv):
+    """Task of a work block: fixed by the booking conventions where they say
+    (granularity "project", "repo", "issue"), else the heuristic."""
+    pid, lst, repos = b["project"], b["list_id"], b["repos"]
+    pname = projects.p.get(pid, {}).get("name")
+    name = conv.task_for(pid, repos, b["topics"], pname)
+    if name:
+        tid = find_task(lst, name, tasks)
+        b.update(task_id=tid, task=name, new_task=tid is None,
+                 why=b["why"] + "; booking convention")
+        return
+    tid, name, new = pick_task(lst, repos[0] if repos else None, tasks)
+    if new:
+        name = conv.new_name(pid, repos[0] if repos else None,
+                             b["topics"][0] if b["topics"] else None, pname)
+        tid = find_task(lst, name, tasks)
+        new = tid is None
+    b.update(task_id=tid, task=name, new_task=new)
 
 
 def desk_sessions(tl, day):
@@ -327,7 +373,8 @@ def build(monday):
     mhist = meeting_history(past.meetings(), [h for h in hist if h["start"] < start])
     tasks = recent_tasks(hist, start)
     off = {d: r for d, r in tl.absent().items() if d in days}
-    return [suggest_day(d, tl, projects, mhist, tasks, off, desk_sessions(tl, d), day_away(tl, d))
+    conv = conventions.load(projects=projects)
+    return [suggest_day(d, tl, projects, mhist, tasks, off, desk_sessions(tl, d), conv, day_away(tl, d))
             for d in days]
 
 

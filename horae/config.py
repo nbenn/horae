@@ -8,6 +8,8 @@ directory named by HORAE_CONFIG); the repository only carries the
   projects.toml     activity signals -> billing projects (lists)
   ai-conventions.md how you book time, passed to the AI step (optional;
                     template: horae/ai/conventions.md)
+  conventions.toml  structured booking rules every pass follows (optional;
+                    horae/conventions.py, docs/conventions.md)
 """
 
 import os

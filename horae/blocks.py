@@ -10,6 +10,7 @@ from .config import tz
 TZ = tz()
 SLOT = timedelta(minutes=30)
 MAX_BLOCK = 2.5                    # hours; suggested work blocks are split above this
+                                   # (default; conventions.toml [blocks] max_hours)
 
 
 def parse_ts(s):
@@ -49,11 +50,12 @@ def snap(s, e):
     return s, max(e, s + SLOT)
 
 
-def split_block(s, e):
+def split_block(s, e, max_h=MAX_BLOCK):
+    """[s, e) in equal parts on the grid of at most `max_h` hours each."""
     n_slots = round((e - s) / SLOT)
     if n_slots <= 0:
         return []
-    n = math.ceil(n_slots * 0.5 / MAX_BLOCK)
+    n = math.ceil(n_slots * 0.5 / max_h)
     sizes = [n_slots // n + (i < n_slots % n) for i in range(n)]
     out, t = [], s
     for k in sizes:
