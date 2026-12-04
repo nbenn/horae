@@ -17,7 +17,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from .. import backends, drafts, sources, storage, timeline
-from ..blocks import TZ, seconds, subtract
+from ..blocks import TZ, block_day, seconds, subtract
 from ..config import Projects
 from ..drafts import LOCK
 from ..passes.suggest import to_json
@@ -141,7 +141,7 @@ def start_refresh():
 SUBMITS = {}  # monday (ISO) -> progress of the running or last submission
 
 
-def start_submit(monday):
+def start_submit(monday, only_locked=False):
     """Submit in a background thread so the UI can poll progress."""
     key = monday.isoformat()
     job = SUBMITS.get(key)
@@ -154,7 +154,7 @@ def start_submit(monday):
 
     def run():
         try:
-            job["result"] = submit(monday, progress)
+            job["result"] = submit(monday, progress, only_locked)
             job["state"] = "done"
         except Exception as e:
             job.update(state="error", error=str(e))
@@ -167,11 +167,22 @@ def submit_status(monday):
     return SUBMITS.get(monday.isoformat()) or dict(state="idle")
 
 
-def submit(monday, progress=lambda done, total: None):
+def submit(monday, progress=lambda done, total: None, only_locked=False):
+    """Create the week's unsubmitted blocks in the backend, then lock the
+    whole week. With `only_locked`, only blocks on locked days are submitted
+    and the other days stay open, to be signed off later; blocks submitted
+    before are never sent again."""
     backend = backends.load()
     with LOCK:
         d = drafts.read(monday)
+        if d is None:
+            raise RuntimeError(f"no draft for the week of {monday}")
         todo = [b for b in d["blocks"] if not b.get("entry_id")]
+        if only_locked:
+            locked = set(d.get("locked_days") or [])
+            if not locked:
+                raise RuntimeError("no day is locked")
+            todo = [b for b in todo if block_day(b) in locked]
         bad = [b for b in todo if not b.get("list_id") or not (b.get("task_id") or b.get("task"))]
         if bad:
             raise RuntimeError(f"{len(bad)} block(s) without project or task")
@@ -196,8 +207,10 @@ def submit(monday, progress=lambda done, total: None):
                 created += 1
                 progress(created, len(todo))
             # signed off: the whole week is locked (a day can be unlocked
-            # again to add something and submit once more)
-            d["locked_days"] = [(monday + timedelta(days=i)).isoformat() for i in range(7)]
+            # again to add something and submit once more); submitting the
+            # locked days leaves the others open
+            if not only_locked:
+                d["locked_days"] = [(monday + timedelta(days=i)).isoformat() for i in range(7)]
         finally:
             # persist progress even if a request failed midway
             if created:
@@ -272,7 +285,7 @@ class Handler(SimpleHTTPRequestHandler):
         if method == "GET" and p == "/api/refresh":
             return REFRESH
         if method == "POST" and p == "/api/submit":
-            return start_submit(monday)
+            return start_submit(monday, q.get("scope") == "locked")
         if method == "GET" and p == "/api/submit":
             return submit_status(monday)
         return None

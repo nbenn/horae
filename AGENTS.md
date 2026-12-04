@@ -179,13 +179,17 @@ only the UI changes it ("Regenerate" rebuilds it, keeping frozen blocks).
 Entries already booked in the backend are shown read-only. "Sign off &
 submit" creates missing tasks and the entries and records their ids in the
 draft; submitted blocks are locked, and so are all days of the week (a day
-can be unlocked again to add something and submit once more). Never trigger
+can be unlocked again to add something and submit once more). Its dropdown
+offers "Submit locked days": only blocks on days locked with the padlock are
+submitted, and the other days stay open (e.g. the end of a month that falls
+mid-week). Blocks with an entry id are never sent again. Never trigger
 submission yourself: it writes to the user's billing account and is only done
 by the user from the UI. Suggestions are deliberately over-estimates that the
 user trims. A bar at the left of each day shows desk sessions (green where a
 block or booked entry covers them, orange where nothing is booked) and times
 away (blue; red where a block or booked entry overlaps them by 15m or more);
-clicking it shows time per app and window title. Flags that depend on the blocks (long
+pointing at it shows time per app and window title (a click keeps the box
+open). Flags that depend on the blocks (long
 day, missing project or task, overlaps, unbooked desk time, booked time
 away) are recomputed in
 the browser on every change; the others (notes, cancelled meetings, Zoom
