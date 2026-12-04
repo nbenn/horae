@@ -11,6 +11,7 @@ nav:
   - Overview: index.md
   - Ingest pipeline: ingest.md
   - Writing a plugin: plugins.md
+  - Booking conventions: conventions.md
   - Storage: storage.md
 
 theme:

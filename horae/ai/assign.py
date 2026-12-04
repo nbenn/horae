@@ -8,7 +8,10 @@ commit messages) and picks an existing task
 of the block's list or proposes a new one, keeping work streams consistent
 across the week and with the weeks before. How you book time is described in
 config/ai-conventions.md (template: conventions.md here) and becomes part of
-the system prompt.
+the system prompt, as do the structured rules of config/conventions.toml
+(horae/conventions.py). Blocks whose task those rules fix (one task per
+project, repo or issue; meeting rules) are assigned without the model, and
+the model's choices are corrected to them.
 
 CLI: python -m horae ai MONDAY [--dump]   (prints the assignment, changes nothing)
 """
@@ -20,7 +23,7 @@ from datetime import date, datetime, timedelta
 
 from pydantic import BaseModel
 
-from .. import backends, storage, timeline
+from .. import backends, conventions, storage, timeline
 from ..blocks import TZ, block_day, seconds as ms
 from ..config import Projects, path
 from ..passes.tidy import tidy
@@ -34,7 +37,7 @@ times and the client/project (ClickUp list) of every block are already fixed;
 you only decide which task within that list each block is booked on.
 
 How the user books time:
-{conventions}- Stay coherent over time, not just within the week: `previous_weeks` lists
+{conventions}{rules}- Stay coherent over time, not just within the week: `previous_weeks` lists
   the tasks booked or planned in the two weeks before. When work continues a
   stream from there, use the same task (same id, or exactly the same name if it
   has no id yet) instead of inventing a new name for it.
@@ -62,14 +65,20 @@ describe the week's work streams in two or three sentences.
 """
 
 
-def system():
-    """The system prompt with your booking conventions (config/ai-conventions.md,
-    else the generic ones shipped with horae)."""
+def system(conv=None, projects=None):
+    """The system prompt with your booking conventions: the free text
+    (config/ai-conventions.md, else the generic one shipped with horae) and
+    the structured rules (config/conventions.toml), if any."""
     p = path("ai-conventions.md")
     if not os.path.exists(p):
         p = os.path.join(os.path.dirname(__file__), "conventions.md")
+    projects = projects or Projects()
+    conv = conv or conventions.load(projects=projects)
     with open(p) as f:
-        return SYSTEM.replace("{conventions}", f.read())
+        text = f.read()
+    if text and not text.endswith("\n"):
+        text += "\n"
+    return SYSTEM.replace("{conventions}", text).replace("{rules}", conv.prompt(projects))
 
 
 class Assignment(BaseModel):
@@ -163,20 +172,41 @@ def needs_ai(b, scope, locked=()):
     return missing or not (b["kind"] == "meeting" and b.get("task_id"))
 
 
-def build_request(draft, scope="all"):
+def list_names(projects, start):
+    """Names of the projects' lists, plus every list booked in the year
+    before `start`, so e.g. admin work has a home."""
+    names = {p["list"]: p["name"] for p in projects.p.values()}
+    for h in backends.load().history():
+        if h["list_id"] and h["start"] >= start - timedelta(days=365):
+            names.setdefault(h["list_id"], h["list_name"])
+    return names
+
+
+def ruled(blocks, projects, conv, names):
+    """Assignments the booking conventions fix (no model needed), by block
+    id; task ids are resolved later."""
+    out = {}
+    for b in blocks:
+        d = conv.determined(b, projects, names.get(b.get("list_id")))
+        if d:
+            out[b["id"]] = dict(list_id=b["list_id"], task_id=None, task=d[0],
+                                reason=d[1], source="convention")
+    return out
+
+
+def build_request(draft, scope="all", conv=None):
     monday = date.fromisoformat(draft["monday"])
     start = datetime.combine(monday, datetime.min.time(), TZ)
     projects = Projects()
+    conv = conv or conventions.load(projects=projects)
     lo, hi = start, start + timedelta(days=7)
     tl = timeline.build(lo, hi, roles={"work", "annotation"}, projects=projects)
     events = tl.work()
     locked = set(draft.get("locked_days", []))
-    blocks = [b for b in draft["blocks"] if needs_ai(b, scope, locked)]
-    names = {p["list"]: p["name"] for p in projects.p.values()}
-    # plus every list booked in the past year, so e.g. admin work has a home
-    for h in backends.load().history():
-        if h["list_id"] and h["start"] >= start - timedelta(days=365):
-            names.setdefault(h["list_id"], h["list_name"])
+    names = list_names(projects, start)
+    todo = [b for b in draft["blocks"] if needs_ai(b, scope, locked)]
+    fixed_by_rule = ruled(todo, projects, conv, names)
+    blocks = [b for b in todo if b["id"] not in fixed_by_rule]
     lists = {b["list_id"] for b in blocks if b.get("list_id")}
     if any(not b.get("list_id") for b in blocks):
         lists |= set(names)  # the model has to pick a project for these
@@ -198,8 +228,10 @@ def build_request(draft, scope="all"):
     # tasks the rest of the week already uses, to stay consistent with them
     fixed = Counter()
     for b in draft["blocks"]:
-        if b not in blocks and b.get("task"):
-            fixed[(names.get(b.get("list_id"), b.get("list_id")), b.get("task_id"), b["task"])] += \
+        r = fixed_by_rule.get(b["id"])
+        task_id, task = (None, r["task"]) if r else (b.get("task_id"), b.get("task"))
+        if b not in blocks and task:
+            fixed[(names.get(b.get("list_id"), b.get("list_id")), task_id, task)] += \
                 (ms(b["end"]) - ms(b["start"])) / 3600
     week_tasks = [dict(list=lst, task_id=t, task=n, hours=round(h, 1))
                   for (lst, t, n), h in fixed.most_common()]
@@ -222,16 +254,25 @@ def build_request(draft, scope="all"):
 # --- model call --------------------------------------------------------------
 
 def assign(draft, scope="all"):
-    """Run the AI step; returns (assignments by block id, summary)."""
-    blocks, payload = build_request(draft, scope)
-    if not blocks:
+    """Run the AI step; returns (assignments by block id, summary). Blocks
+    whose task the booking conventions fix are assigned without the model."""
+    projs = Projects()
+    conv = conventions.load(projects=projs)
+    blocks, payload = build_request(draft, scope, conv)
+    names = {p["list_id"]: p["name"] for p in payload["projects"]}
+    locked = set(draft.get("locked_days", []))
+    out = ruled([b for b in draft["blocks"] if needs_ai(b, scope, locked)], projs, conv, names)
+    if not blocks and not out:
         return {}, None
-    user = ("Assign a task to each block of this week.\n\n"
-            + json.dumps(payload, indent=1, ensure_ascii=False))
-    result = complete(system(), user, Result)
+    if blocks:
+        user = ("Assign a task to each block of this week.\n\n"
+                + json.dumps(payload, indent=1, ensure_ascii=False))
+        result = complete(system(conv, projs), user, Result)
+    else:
+        result = Result(assignments=[], summary="All blocks assigned by the booking conventions.")
     valid = {b["id"]: b for b in blocks}
     monday = date.fromisoformat(draft["monday"])
-    projects = {p["list_id"] for p in payload["projects"]}
+    projects = set(names)
     lists = projects | {b["list_id"] for b in blocks if b.get("list_id")}
     known = {(lst, t["id"]): t["name"]
              for lst, ts in candidates(lists, datetime.combine(
@@ -241,7 +282,7 @@ def assign(draft, scope="all"):
                   for p in previous_streams(monday, lists) if p["task_id"]})
     known.update({(b["list_id"], b["task_id"]): b["task"]
                   for b in draft["blocks"] if b.get("task_id") and b.get("list_id")})
-    out = {}
+    by_name = {(lst, n.strip().lower()): tid for (lst, tid), n in known.items() if n}
     for a in result.assignments:
         b = valid.get(a.block_id)
         if not b:
@@ -255,6 +296,20 @@ def assign(draft, scope="all"):
         elif a.new_task:
             out[a.block_id] = dict(list_id=lst, task_id=None,
                                    task=a.new_task.strip(), reason=a.reason)
+        else:
+            continue
+        # the conventions win over the model where they fix the task (e.g.
+        # for a block the model just gave a project)
+        d = conv.determined(dict(b, list_id=lst), projs, names.get(lst))
+        if d and d[0].strip().lower() != out[a.block_id]["task"].strip().lower():
+            out[a.block_id] = dict(list_id=lst, task_id=None, task=d[0],
+                                   reason=f"{d[1]} (model: {a.reason})", source="convention")
+    # tasks named by the conventions: the existing task of that name, if any
+    for a in out.values():
+        if a.get("source") == "convention" and not a["task_id"]:
+            a["task_id"] = by_name.get((a["list_id"], a["task"].strip().lower()))
+            if a["task_id"]:
+                a["task"] = known[(a["list_id"], a["task_id"])]
     return out, result.summary
 
 
@@ -265,6 +320,6 @@ def apply(draft, assignments):
         # the draft may have changed while the model ran (e.g. a day got locked)
         if a and needs_ai(b, "all", locked):
             b["list_id"], b["task_id"], b["task"] = a["list_id"], a["task_id"], a["task"]
-            b["task_source"] = "ai"
+            b["task_source"] = a.get("source", "ai")
             b["ai_reason"] = a["reason"]
     return tidy(draft)

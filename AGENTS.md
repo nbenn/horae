@@ -15,6 +15,7 @@ horae/
   config.py          settings (config/horae.toml), project mapping
   secrets.py         secret providers (Secrets base class; Keychain, command, env)
   blocks.py          the half-hour grid and shared block rules (no overlaps)
+  conventions.py     structured booking rules (config/conventions.toml)
   drafts.py          week drafts: create, repair, edit, lock; invariants
   ingest.py          the record: the one format sources convert their data into
   sources/           source plugins (Source base class + registry, built-ins,
@@ -26,12 +27,15 @@ horae/
                      PostgreSQL)
   passes/suggest.py  deterministic suggestion pass
   passes/tidy.py     merge/split pass
-  ai/assign.py       AI task/project assignment; ai/providers.py: model backends
+  ai/assign.py       AI task/project assignment; ai/providers.py: model
+                     providers (Provider base class; OpenAI-compatible,
+                     Anthropic, claude CLI)
   web/               HTTP server and the FullCalendar front end (static/)
   __main__.py        CLI: python -m horae serve|suggest|ai|collect|schema
 docs/ingest.md       the record format and the pipeline (roles, rules, privacy)
 docs/plugins.md      how to write a source plugin
 docs/storage.md      what is stored where; revisions, versions, migrations
+docs/conventions.md  structured booking conventions
 mkdocs.yml           docs site (GitHub Pages via .github/workflows/docs.yml)
 config/              personal config, git-ignored; *.example.* are templates
 data/                raw snapshots, records, drafts, feedback; git-ignored
@@ -57,7 +61,7 @@ and checks the built wheel; pushing a tag `vX.Y.Z` matching the version in
 
 ## Extending
 
-Sources, the billing backend, storage and secrets are chosen in
+Sources, the billing backend, storage, secrets and the AI model are chosen in
 `config/horae.toml` by `type`: a built-in name (see `TYPES` in each package) or
 `"package.module:Class"` for an implementation elsewhere; sources can also be
 registered by name under the entry point group `horae.sources`. The base
@@ -89,6 +93,9 @@ classes document the interface:
   `drafts.SCHEMA` and add a migration in `drafts.MIGRATIONS`. Discovery also
   via the entry point group `horae.storage`.
 - `Secrets` (`horae/secrets.py`): `get` a secret by name, None if missing.
+- `Provider` (`horae/ai/providers.py`): `complete(system, user, schema)` ->
+  `Completion` (validated output, token usage); `available()` (e.g. no key),
+  `local` (requests stay on this machine/network).
 
 Keep personal data (ids, client names, paths, logins) out of the code and the
 committed docs: it belongs in `config/` (git-ignored). The repository is
@@ -116,6 +123,12 @@ public.
   secondary.
 - Task granularity varies by project. New tasks may be created when work
   doesn't fit an existing one.
+- `config/conventions.toml` (optional, `horae/conventions.py`,
+  `docs/conventions.md`) holds structured rules: block lengths, task
+  granularity per project (`project`, `repo`, `issue`, `stream`) and naming
+  templates, default tasks for meeting titles. The suggestion pass, tidy and
+  the AI step all follow them; the free text in `config/ai-conventions.md`
+  only reaches the AI step. Validated on load (`python -m horae conventions`).
 - `config/projects.toml` maps record subjects (repos, workspaces, meeting and
   call titles, attendee domains) to billing projects (lists). Entries with `confirmed = false` are inferred and need the
   user's confirmation.
@@ -168,8 +181,10 @@ Times away (sleep, sports: `absence` intervals) are carved out like meetings
 and evidence during them is dropped; meetings win over them, with a flag.
 Calendar meetings (with actual times from calls) are snapped to the half-hour
 grid, carved out and mapped via past bookings of the same title. Short blocks
-are folded into neighbours, long ones split at 2.5h. Task choice within a
-project is heuristic and refined by the AI step.
+are folded into neighbours, long ones split at 2.5h (both configurable in
+`config/conventions.toml`). Tasks follow the booking conventions where they
+fix them; otherwise task choice within a project is heuristic and refined by
+the AI step.
 
 ## Web app
 
@@ -207,9 +222,17 @@ window: tasks booked or drafted in the 2 weeks before are passed along so
 streams keep their names across weeks, so weeks should be done in order.
 Blocks the user edited (`task_source = "user"`), submitted blocks and meetings
 with a known task are left alone. How the user books time is described in
-`config/ai-conventions.md` and becomes part of the system prompt. Model
-backends: synthetic.new, else the Anthropic API, else the `claude` CLI (see
-`[ai]` in the config). A week takes ~3-4 minutes.
+`config/ai-conventions.md` and becomes part of the system prompt, together
+with the rules of `config/conventions.toml`; blocks whose task those rules fix
+are assigned without the model (`task_source = "convention"`), and the
+model's picks are corrected to them. The model
+comes from `[ai]` (`horae/ai/providers.py`): `type` "openai" (any
+OpenAI-compatible endpoint), "anthropic", "claude-cli" or
+"package.module:Class" (entry point group `horae.ai_providers`), plus an
+optional `fallback` list of `[ai.providers.<name>]` tables tried in order.
+Without `[ai]` the app works and the AI buttons are off; the old keys
+(`synthetic_secret`, ...) still work with a deprecation warning. The tests
+use `tests.fakes.FakeProvider`. A week takes ~3-4 minutes.
 
 ## Persistence
 

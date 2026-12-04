@@ -32,6 +32,7 @@ python3 -m venv .venv
 cp config/horae.example.toml config/horae.toml        # then adapt
 cp config/projects.example.toml config/projects.toml
 cp horae/ai/conventions.md config/ai-conventions.md        # optional
+cp config/conventions.example.toml config/conventions.toml  # optional
 ```
 
 Secrets (API tokens, the calendar's iCal URL) come from the provider set under

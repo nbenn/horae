@@ -944,7 +944,7 @@ $("refresh").addEventListener("click", async () => {
 });
 
 $("tidy").addEventListener("click", () =>
-  serverPass("/api/tidy", "tidying…", () => "Merged touching blocks on the same task, split blocks over 5h"));
+  serverPass("/api/tidy", "tidying…", () => "Merged touching blocks on the same task, split long ones"));
 
 for (const [id, scope] of [["ai-gaps", "gaps"], ["ai-all", "all"]]) {
   $(id).addEventListener("click", () => {
