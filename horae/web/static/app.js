@@ -226,8 +226,11 @@ const calendar = new FullCalendar.Calendar($("calendar"), {
   eventClassNames: (arg) => arg.event.extendedProps.classes || [],
   eventDidMount: (arg) => {
     const p = arg.event.extendedProps;
-    if (p.desk) arg.el.addEventListener("click", (e) => showDesk(p.desk, e));
-    if (p.away) arg.el.addEventListener("click", (e) => showAway(p.away, e));
+    if (p.desk || p.away) {
+      arg.el.addEventListener("mouseenter", (e) => barHover(p, e));
+      arg.el.addEventListener("mouseleave", barLeave);
+      arg.el.addEventListener("click", (e) => barClick(p, e));
+    }
   },
   eventClick: (arg) => {
     if (arg.event.extendedProps.blockId) select(arg.event.extendedProps.blockId);
@@ -428,50 +431,93 @@ function liveFlags() {
   return flags;
 }
 
-function placePop(ev) {
-  const pop = $("desk-pop");
-  pop.hidden = false;
-  const r = pop.getBoundingClientRect();
-  pop.style.left = `${Math.min(ev.clientX + 12, innerWidth - r.width - 8)}px`;
-  pop.style.top = `${Math.max(8, Math.min(ev.clientY - 20, innerHeight - r.height - 8))}px`;
+// the bar's details: shown while the pointer is on a segment or on the box
+// itself; a click keeps the box open until it is closed or you click elsewhere
+const pop = { pinned: false, showTimer: null, hideTimer: null, token: 0, cache: new Map() };
+
+function hidePop() {
+  clearTimeout(pop.showTimer);
+  clearTimeout(pop.hideTimer);
+  pop.pinned = false;
+  $("desk-pop").hidden = true;
+}
+
+function barHover(p, ev) {
+  if (pop.pinned) return;
+  clearTimeout(pop.hideTimer);
+  clearTimeout(pop.showTimer);
+  const at = { clientX: ev.clientX, clientY: ev.clientY };
+  pop.showTimer = setTimeout(() => showBar(p, at), 150);
+}
+
+function barLeave() {
+  clearTimeout(pop.showTimer);
+  if (!pop.pinned) pop.hideTimer = setTimeout(() => { $("desk-pop").hidden = true; }, 250);
+}
+
+function barClick(p, ev) {
+  ev.stopPropagation();
+  clearTimeout(pop.showTimer);
+  clearTimeout(pop.hideTimer);
+  showBar(p, ev);
+  pop.pinned = true;
+}
+
+const showBar = (p, at) => (p.desk ? showDesk(p.desk, at) : showAway(p.away, at));
+
+function placePop(at) {
+  const box = $("desk-pop");
+  box.hidden = false;
+  const r = box.getBoundingClientRect();
+  box.style.left = `${Math.min(at.clientX + 12, innerWidth - r.width - 8)}px`;
+  box.style.top = `${Math.max(8, Math.min(at.clientY - 20, innerHeight - r.height - 8))}px`;
 }
 
 // a time away: what and when, nothing to drill into
-function showAway(a, ev) {
-  ev.stopPropagation();
+function showAway(a, at) {
+  pop.token++;
   const S = new Date(a.start), E = new Date(a.end);
   $("desk-title").textContent = "Away";
   $("desk-time").textContent = `${hhmm(S)} – ${endHm(E)} · ${fmtH((E - S) / 3.6e6)}`;
   $("desk-body").innerHTML = `<div class="desk-row"><span>${esc(AWAY_LABEL(a))}</span><span>${esc(a.source)}</span></div>`;
-  placePop(ev);
+  placePop(at);
 }
 
-async function showDesk(sess, ev) {
-  ev.stopPropagation();
+async function showDesk(sess, at) {
+  const token = ++pop.token;
   $("desk-title").textContent = "Desktop activity";
   const S = new Date(sess.start), E = new Date(sess.end);
   const fmt = (sec) => (sec >= 3600 ? `${Math.floor(sec / 3600)}h ${Math.round((sec % 3600) / 60)}m` : `${Math.max(1, Math.round(sec / 60))}m`);
   const total = (E - S) / 1000;
   $("desk-time").textContent = `${hhmm(S)} – ${hhmm(E)} · ${fmt(total)}`;
-  $("desk-body").innerHTML = '<div class="hint">loading…</div>';
-  placePop(ev);
+  const key = `${sess.start}|${sess.end}`;
+  $("desk-body").innerHTML = pop.cache.get(key) || '<div class="hint">loading…</div>';
+  placePop(at);
+  if (pop.cache.has(key)) return;
+  let html;
   try {
     const d = await api("GET", `/api/desk/detail?start=${encodeURIComponent(sess.start)}&end=${encodeURIComponent(sess.end)}`);
     const apps = d.apps.filter((a) => a.seconds >= 30);
-    $("desk-body").innerHTML =
+    html =
       `<div class="desk-row"><span>Active</span><span>${fmt(d.active_seconds)} (${Math.round((100 * d.active_seconds) / total)}%)</span></div>` +
       apps.map((a) => `<details><summary class="desk-row"><span>${esc(a.app)}</span><span>${fmt(a.seconds)}</span></summary>` +
         a.titles.filter((t) => t.seconds >= 30).map((t) =>
           `<div class="desk-row sub"><span>${esc(t.title || "(no title)")}</span><span>${fmt(t.seconds)}</span></div>`).join("") +
         "</details>").join("") || '<div class="hint">no window data</div>';
+    pop.cache.set(key, html);
   } catch (e) {
-    $("desk-body").innerHTML = `<div class="hint">${esc(e.message)}</div>`;
+    html = `<div class="hint">${esc(e.message)}</div>`;
   }
+  if (token !== pop.token) return; // the pointer moved on meanwhile
+  $("desk-body").innerHTML = html;
+  placePop(at); // its height changed
 }
 
-$("desk-close").addEventListener("click", () => { $("desk-pop").hidden = true; });
+$("desk-close").addEventListener("click", hidePop);
+$("desk-pop").addEventListener("mouseenter", () => clearTimeout(pop.hideTimer));
+$("desk-pop").addEventListener("mouseleave", barLeave);
 document.addEventListener("mousedown", (e) => {
-  if (!$("desk-pop").hidden && !e.target.closest("#desk-pop, .desk")) $("desk-pop").hidden = true;
+  if (!$("desk-pop").hidden && !e.target.closest("#desk-pop, .desk")) hidePop();
 });
 
 // --- rendering ---------------------------------------------------------------
@@ -847,7 +893,7 @@ $("ed-delete").addEventListener("click", deleteSelected);
 document.addEventListener("keydown", (e) => {
   if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
   if (e.key === "Delete" || e.key === "Backspace") deleteSelected();
-  if (e.key === "Escape") { $("desk-pop").hidden = true; select(null); }
+  if (e.key === "Escape") { hidePop(); select(null); }
 });
 
 // --- week navigation and actions ------------------------------------------
@@ -862,7 +908,8 @@ async function load(monday) {
     state.draft = await api("GET", `/api/week?monday=${monday}`);
     state.existing = [];
     state.desk = [];
-    $("desk-pop").hidden = true;
+    hidePop();
+    pop.cache.clear();
     render();
     status(state.draft.submitted ? `submitted ${state.draft.submitted.slice(0, 10)}` : "draft");
     api("GET", `/api/existing?monday=${monday}`)
@@ -956,10 +1003,17 @@ for (const [id, scope] of [["ai-gaps", "gaps"], ["ai-all", "all"]]) {
   });
 }
 
-$("submit").addEventListener("click", async () => {
-  const todo = state.draft.blocks.filter((b) => !b.entry_id);
+// sign off: every unsubmitted block of the week (then the week is locked),
+// or with onlyLocked just those on locked days (the other days stay open)
+async function signOff(onlyLocked) {
   const stop = (body) => dialog({ title: "Can't submit yet", body, cancel: null });
-  if (!todo.length) return stop("Everything in this week is already in ClickUp.");
+  const locked = state.draft.locked_days || [];
+  if (onlyLocked && !locked.length) return stop("No day is locked. Lock the days to submit with the padlock in their header.");
+  const todo = state.draft.blocks.filter((b) => !b.entry_id && (!onlyLocked || isLocked(dayOf(b))));
+  if (!todo.length) {
+    return stop(onlyLocked ? "Everything on the locked days is already in ClickUp."
+      : "Everything in this week is already in ClickUp.");
+  }
   const bad = todo.filter((b) => !b.list_id || !(b.task_id || b.task));
   if (bad.length) return stop(`${bad.length} block(s) still need a project and task.`);
   const clashes = overlapping().filter((b) => !b.entry_id);
@@ -970,10 +1024,11 @@ $("submit").addEventListener("click", async () => {
   const lines = [...byProject.entries()].map(([l, h]) => `  ${project(l)?.name || l}: ${fmtH(h)}`);
   const ok = await dialog({
     title: `Submit W${String(isoWeek(state.monday)).padStart(2, "0")} to ClickUp?`,
-    body: `${todo.length} time entries, ${state.monday} – ${addDays(state.monday, 6)}:\n\n` +
+    body: `${todo.length} time entries, ${onlyLocked ? daysText(todo) : `${state.monday} – ${addDays(state.monday, 6)}`}:\n\n` +
       lines.join("\n") +
       (newTasks.size ? `\n\nNew tasks to create:\n  ${[...newTasks].join("\n  ")}` : "") +
-      "\n\nAll days of the week will be locked afterwards.",
+      (onlyLocked ? "\n\nOnly locked days are submitted; the other days stay open."
+        : "\n\nAll days of the week will be locked afterwards."),
     ok: "Submit",
   });
   if (!ok) return;
@@ -983,7 +1038,7 @@ $("submit").addEventListener("click", async () => {
   await busy(`Submitting 0/${todo.length} entries to ClickUp…`, async () => {
     try {
       // the server submits in the background; poll its progress
-      let job = await api("POST", `/api/submit?monday=${monday}`);
+      let job = await api("POST", `/api/submit?monday=${monday}${onlyLocked ? "&scope=locked" : ""}`);
       while (job.state === "running") {
         if (job.total != null) $("busy-text").textContent = `Submitting ${job.done}/${job.total} entries to ClickUp…`;
         await new Promise((r) => setTimeout(r, 400));
@@ -993,7 +1048,8 @@ $("submit").addEventListener("click", async () => {
       const res = job.result;
       state.draft = res.draft;
       render();
-      const msg = `Submitted ${res.created} entries${res.new_tasks ? ` and created ${res.new_tasks} task(s)` : ""}. Week locked.`;
+      const msg = `Submitted ${res.created} entries${res.new_tasks ? ` and created ${res.new_tasks} task(s)` : ""}.` +
+        (onlyLocked ? "" : " Week locked.");
       status(msg);
       toast(msg, "ok");
       load(state.monday);
@@ -1004,7 +1060,23 @@ $("submit").addEventListener("click", async () => {
       render();
     }
   });
-});
+}
+
+// "Mon 30.11., Tue 01.12." for the days the blocks are on
+function daysText(blocks) {
+  return [...new Set(blocks.map(dayOf))].sort().map((d) =>
+    new Date(`${d}T12:00`).toLocaleDateString([], { weekday: "short", day: "2-digit", month: "2-digit" })).join(", ");
+}
+
+const submitMenu = (open) => {
+  $("submit-menu").hidden = !open;
+  $("submit-more").setAttribute("aria-expanded", String(open));
+};
+$("submit").addEventListener("click", () => signOff(false));
+$("submit-more").addEventListener("click", (e) => { e.stopPropagation(); submitMenu($("submit-menu").hidden); });
+$("submit-locked").addEventListener("click", () => { submitMenu(false); signOff(true); });
+document.addEventListener("click", (e) => { if (!e.target.closest(".split")) submitMenu(false); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") submitMenu(false); });
 
 (async function init() {
   state.projects = await api("GET", "/api/projects");

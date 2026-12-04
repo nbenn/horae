@@ -23,7 +23,13 @@
       <button id="tidy" title="Merge touching blocks on the same task (up to 5h), split longer ones">Tidy</button>
       <button id="ai-gaps" title="Let the AI fill in blocks without project or task">AI: fill gaps</button>
       <button id="ai-all" title="Let the AI reassign every block you haven't set by hand">AI: redo all</button>
-      <button id="submit" class="primary">Sign off &amp; submit</button>
+      <span class="split">
+        <button id="submit" class="primary" title="Submit every unsubmitted block of the week, then lock the week">Sign off &amp; submit</button><button
+          id="submit-more" class="primary" title="More ways to submit" aria-haspopup="menu" aria-expanded="false">▾</button>
+        <div id="submit-menu" class="menu" role="menu" hidden>
+          <button id="submit-locked" role="menuitem" title="Submit only the days locked with their padlock; the rest of the week stays open">Submit locked days</button>
+        </div>
+      </span>
     </div>
   </header>
   <main>
@@ -81,7 +87,7 @@
         click a block to edit it, Delete removes the selected block. Grey: already in ClickUp.
         Shaded: recorded activity. Bar at the left of each day: desktop in use
         (green: booked, orange: nothing booked), away (blue: sleep or sports,
-        red: booked anyway); click it for details.</p>
+        red: booked anyway); point at it for details, click to keep them open.</p>
     </aside>
   </main>
   <!-- dialogs, busy overlay and toasts are drawn in the page: native

@@ -114,6 +114,47 @@ def test_submit_creates_tasks_and_entries_then_locks_the_week(url):
     assert all(b["entry_id"] for b in d["blocks"]) and len(d["locked_days"]) == 7
 
 
+def submit(url, scope=""):
+    _, job = call(url, "POST", f"/api/submit?monday={MON}{scope}")
+    while job["state"] == "running":
+        time.sleep(0.05)
+        _, job = call(url, "GET", f"/api/submit?monday={MON}")
+    return job
+
+
+def test_submit_locked_days_only_then_the_rest(url):
+    fake = backends.load()
+    fake.created.clear()
+    _, week = call(url, "GET", f"/api/week?monday={MON}")
+    job = submit(url, "&scope=locked")
+    assert job["state"] == "error" and "no day is locked" in job["error"]
+    tue = [b for b in week["blocks"] if b["start"].startswith("2026-03-03")]
+    assert tue and len(tue) < len(week["blocks"])
+    # only Tuesday is complete: blocks missing a task elsewhere don't matter
+    for b in tue:
+        b["list_id"] = b["list_id"] or "L2"
+        b["task"] = b["task"] or "pairing"
+    call(url, "PUT", f"/api/week?monday={MON}", dict(blocks=week["blocks"]))
+    call(url, "POST", f"/api/lock?monday={MON}&date=2026-03-03&locked=1")
+    job = submit(url, "&scope=locked")
+    assert job["state"] == "done", job
+    d = job["result"]["draft"]
+    assert job["result"]["created"] == len(tue)
+    assert d["locked_days"] == ["2026-03-03"]   # the rest of the week stays open
+    assert {b["start"][:10] for b in d["blocks"] if b.get("entry_id")} == {"2026-03-03"}
+
+    # later the rest: what was submitted before isn't sent again
+    for b in d["blocks"]:
+        b["list_id"] = b["list_id"] or "L2"
+        b["task"] = b["task"] or "pairing"
+    call(url, "PUT", f"/api/week?monday={MON}", dict(blocks=d["blocks"]))
+    job = submit(url)
+    assert job["state"] == "done", job
+    assert job["result"]["created"] == len(d["blocks"]) - len(tue)
+    assert sum(c[0] == "entry" for c in fake.created) == len(d["blocks"])
+    assert len(job["result"]["draft"]["locked_days"]) == 7
+
+
 def test_submit_refuses_overlap_with_booked_entries(url):
     fake = backends.load()
     _, week = call(url, "GET", f"/api/week?monday={MON}")
